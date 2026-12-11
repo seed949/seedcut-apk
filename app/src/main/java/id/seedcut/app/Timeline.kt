@@ -174,7 +174,7 @@ object TimelineLayout {
         for (i in clips.indices) {
             val w = clipWidthDp(clips[i].effectiveMs, dpPerSecond)
             val start = offsets[i]; val end = start + clips[i].effectiveMs
-            if (globalMs <= end || i == clips.lastIndex) {
+            if (globalMs < end || i == clips.lastIndex) {
                 val frac = if (clips[i].effectiveMs <= 0) 0f
                     else ((globalMs - start).toFloat() / clips[i].effectiveMs).coerceIn(0f, 1f)
                 return x + frac * w
