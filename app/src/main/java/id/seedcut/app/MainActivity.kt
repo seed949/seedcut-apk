@@ -12,6 +12,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -149,7 +154,7 @@ private fun loadThumbnails(ctx: android.content.Context, clip: Clip): List<Bitma
     return frames
 }
 
-@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class, ExperimentalAnimationApi::class)
 @Composable
 fun EditorScreen() {
     val ctx = LocalContext.current
@@ -262,15 +267,22 @@ fun EditorScreen() {
         }
     }
 
+    // Playhead digerakkan per frame (~30x/detik), bukan polling 150ms yang
+    // membuat timeline melompat-lompat kaku saat diputar. Hanya saat bermain
+    // dan tidak scrub; di luar itu tidak ada recomposition sia-sia.
     LaunchedEffect(Unit) {
+        var lastUpdate = 0L
         while (true) {
-            delay(150)
-            isPlaying = player.isPlaying
-            if (clips.isNotEmpty()) {
-                val idx = player.currentMediaItemIndex.coerceIn(0, clips.lastIndex)
-                playingIndex = idx
-                val offsets = Timeline.startOffsetsMs(clips)
-                playheadMs = offsets[idx] + (player.currentPosition / clips[idx].speed).toLong()
+            withFrameMillis { frameMs ->
+                val list = clipsLatest.value
+                if (player.isPlaying && list.isNotEmpty() && frameMs - lastUpdate >= 33) {
+                    lastUpdate = frameMs
+                    val idx = player.currentMediaItemIndex.coerceIn(0, list.lastIndex)
+                    if (idx != playingIndex) playingIndex = idx
+                    val offsets = Timeline.startOffsetsMs(list)
+                    val ms = offsets[idx] + (player.currentPosition / list[idx].speed).toLong()
+                    if (kotlin.math.abs(ms - playheadMs) >= 8) playheadMs = ms
+                }
             }
         }
     }
@@ -296,11 +308,19 @@ fun EditorScreen() {
     }
 
     // Geser timeline dengan jari = scrub: waktu di garis tengah jadi playhead.
+    // Scrub mengikuti jari: selama geser, seek ke keyframe terdekat (cepat,
+    // pratinjau langsung mengikuti) dan di-throttle supaya decoder tidak
+    // dihajar seek eksak tiap piksel; lepas jari = seek eksak final.
+    val lastScrubSeek = remember { longArrayOf(-1L, 0L) } // ms, waktu
     LaunchedEffect(tlScroll, clips, zoom) {
         snapshotFlow { tlScroll.isScrollInProgress }.collect { inProgress ->
-            if (inProgress) { scrubbing = true; player.pause() }
-            else if (scrubbing) {
+            if (inProgress) {
+                scrubbing = true; player.pause()
+                player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                lastScrubSeek[0] = -1L
+            } else if (scrubbing) {
                 scrubbing = false
+                player.setSeekParameters(SeekParameters.DEFAULT)
                 seekGlobal(TimelineLayout.msForOffsetDp(clips, tlScroll.value / density, zoom))
             }
         }
@@ -310,8 +330,12 @@ fun EditorScreen() {
             if (tlScroll.isScrollInProgress && clips.isNotEmpty()) {
                 val ms = TimelineLayout.msForOffsetDp(clips, v / density, zoom)
                 playheadMs = ms
-                val (idx, local) = Timeline.locate(clips, ms)
-                player.seekTo(idx, local)
+                val now = System.currentTimeMillis()
+                if (kotlin.math.abs(ms - lastScrubSeek[0]) >= 100 || now - lastScrubSeek[1] >= 90) {
+                    lastScrubSeek[0] = ms; lastScrubSeek[1] = now
+                    val (idx, local) = Timeline.locate(clips, ms)
+                    player.seekTo(idx, local)
+                }
             }
         }
     }
@@ -395,6 +419,10 @@ fun EditorScreen() {
     BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
     val layout = EditorLayout.heights(maxHeight.value, panelVisible && !fullscreen,
         musicName.isNotEmpty(), subtitles.isNotEmpty(), fullscreen)
+    // Panel buka/tutup: tinggi area tengah beranimasi, pratinjau mengimbangi
+    // supaya total tetap persis layar (tidak ada lompat kaku).
+    val animatedMiddle by animateFloatAsState(layout.middle, tween(220), label = "middle")
+    val animatedPreview = layout.preview + (layout.middle - animatedMiddle)
     Column(Modifier.fillMaxSize()) {
         // ---- Bar atas (CapCut): X kiri, resolusi + Export kanan ----
         Row(Modifier.fillMaxWidth().height(layout.top.dp).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -419,7 +447,7 @@ fun EditorScreen() {
         }
 
         // ---- Pratinjau besar ----
-        Box(Modifier.fillMaxWidth().height(layout.preview.dp).background(Color.Black), Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(animatedPreview.dp).background(Color.Black), Alignment.Center) {
             if (clips.isEmpty()) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(76.dp).clip(CircleShape).background(Panel2)
@@ -482,7 +510,8 @@ fun EditorScreen() {
                 color = TextDim, fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.CenterStart))
             IconButton(enabled = clips.isNotEmpty(), onClick = {
-                if (player.isPlaying) player.pause() else player.play()
+                if (player.isPlaying) { player.pause(); isPlaying = false }
+                else { player.play(); isPlaying = true }
             }, modifier = Modifier.align(Alignment.Center)) {
                 Text(if (isPlaying) "⏸" else "▶", color = TextMain, fontSize = 22.sp)
             }
@@ -516,7 +545,11 @@ fun EditorScreen() {
         }
 
         if (!fullscreen) {
-            if (!panelVisible) {
+            AnimatedContent(targetState = panelVisible, transitionSpec = {
+                (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 6 })
+                    .togetherWith(fadeOut(tween(120)))
+            }, label = "panel") { showPanel ->
+            if (!showPanel) {
             // ---- Timeline strip tipis: playhead tetap di tengah, timeline bergerak ----
             LaunchedEffect(playheadMs, isPlaying, zoom) {
                 if (isPlaying && !scrubbing && clips.isNotEmpty()) {
@@ -524,7 +557,7 @@ fun EditorScreen() {
                         (TimelineLayout.offsetDpForMs(clips, playheadMs, zoom) * density).toInt())
                 }
             }
-            Box(Modifier.fillMaxWidth().height(layout.middle.dp).background(Panel).padding(vertical = 6.dp)
+            Box(Modifier.fillMaxWidth().height(animatedMiddle.dp).background(Panel).padding(vertical = 6.dp)
                 .onSizeChanged { timelineViewportPx = it.width }
                 .pointerInput(Unit) {
                     // Ketuk area kosong timeline = kembali ke toolbar utama
@@ -711,8 +744,8 @@ fun EditorScreen() {
             } // !panelVisible (panel alat menggantikan area timeline)
 
             // ---- Panel alat (bottom sheet replica: header 48dp, judul tengah, ✓ kanan) ----
-            if (panelVisible) {
-            Column(Modifier.fillMaxWidth().height(layout.middle.dp).background(Panel)) {
+            if (showPanel) {
+            Column(Modifier.fillMaxWidth().height(animatedMiddle.dp).background(Panel)) {
             Row(Modifier.fillMaxWidth().height(48.dp)
                 .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(40.dp))
@@ -927,14 +960,19 @@ fun EditorScreen() {
             }
             }
             } // panelOpen
+            } // AnimatedContent panel/timeline
 
             // ---- Toolbar bawah kontekstual (CapCut) ----
             // Klip terpilih -> alat klip + panah kembali; kosong -> toolbar utama.
+            AnimatedContent(targetState = selClip != null, transitionSpec = {
+                (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 8 })
+                    .togetherWith(fadeOut(tween(120)))
+            }, label = "toolbar") { clipMode ->
             Row(Modifier.fillMaxWidth().height(layout.toolbar.dp).background(Bg)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (selClip != null) {
+                if (clipMode && selClip != null) {
                     ToolBtn("←", "Kembali", false) {
                         selected = -1; clipTool = ""; panelOpen = false
                     }
@@ -971,6 +1009,7 @@ fun EditorScreen() {
                     }
                 }
             }
+            } // AnimatedContent toolbar
         }
     }
     } // BoxWithConstraints
