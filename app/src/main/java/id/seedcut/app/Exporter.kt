@@ -139,7 +139,8 @@ object Exporter {
     fun export(
         context: Context, clips: List<Clip>, musicUri: String?, musicVolume: Float,
         text: TextSpec?, subtitles: List<Subtitle>,
-        height: Int, onProgress: (Int) -> Unit, onDone: (String?) -> Unit
+        height: Int, canvasRatio: Float = 0f,
+        onProgress: (Int) -> Unit, onDone: (String?) -> Unit
     ) {
         val offsets = Timeline.startOffsetsMs(clips)
         val items = clips.mapIndexed { index, clip ->
@@ -169,7 +170,11 @@ object Exporter {
             }
 
             videoEffects += filterEffects(clip.filter)
-            videoEffects += Presentation.createForHeight(height)
+            videoEffects += if (canvasRatio > 0f)
+                Presentation.createForWidthAndHeight(
+                    (height * canvasRatio).toInt().coerceAtLeast(2), height,
+                    Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+            else Presentation.createForHeight(height)
 
             val overlays = mutableListOf<BitmapOverlay>()
             if (text != null && text.text.isNotBlank()) {
