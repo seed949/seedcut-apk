@@ -216,3 +216,55 @@ object TimelineLayout {
         return out
     }
 }
+
+/**
+ * Geometri vertikal layar editing (dp, murni tanpa Android).
+ *
+ * Akar bug 2.2 (screenshot Seed 12 Des 05:31): Box timeline tanpa tinggi
+ * eksplisit berisi playhead fillMaxHeight() -> timeline mengembang ke tinggi
+ * maksimum Column, pratinjau weight(1f) kolaps ke 0, toolbar terdorong
+ * keluar layar. Pengaman: SEMUA area punya tinggi eksplisit dari sini,
+ * jumlahnya persis tinggi layar, tidak ada yang bisa kolaps/menelan area lain.
+ */
+data class EditorHeights(
+    val top: Float, val preview: Float, val control: Float,
+    val middle: Float, val toolbar: Float
+) {
+    val total: Float get() = top + preview + control + middle + toolbar
+}
+
+object EditorLayout {
+    const val TOP_DP = 56f
+    const val CONTROL_DP = 40f
+    const val TOOLBAR_DP = 68f
+    const val MIN_PREVIEW_DP = 300f
+    const val MIN_MIDDLE_DP = 96f
+
+    fun heights(
+        screenDp: Float,
+        panelOpen: Boolean,
+        hasMusic: Boolean,
+        hasSubtitles: Boolean,
+        fullscreen: Boolean
+    ): EditorHeights {
+        if (fullscreen) {
+            return EditorHeights(TOP_DP, (screenDp - TOP_DP - CONTROL_DP).coerceAtLeast(0f),
+                CONTROL_DP, 0f, 0f)
+        }
+        var middle = if (panelOpen) 248f
+            else 168f + (if (hasMusic) 26f else 0f) + (if (hasSubtitles) 26f else 0f)
+        var preview = screenDp - TOP_DP - CONTROL_DP - middle - TOOLBAR_DP
+        // Pratinjau dibatasi 58% layar (proporsi CapCut); sisa masuk area
+        // timeline, bukan ruang kosong tanpa pemilik.
+        val cap = screenDp * 0.58f
+        if (preview > cap) { middle += preview - cap; preview = cap }
+        // Layar pendek: pratinjau tidak boleh kolaps, area tengah yang menyusut
+        // (isinya bisa di-scroll), toolbar selalu utuh.
+        if (preview < MIN_PREVIEW_DP) {
+            middle = (screenDp - TOP_DP - CONTROL_DP - TOOLBAR_DP - MIN_PREVIEW_DP)
+                .coerceAtLeast(MIN_MIDDLE_DP)
+            preview = screenDp - TOP_DP - CONTROL_DP - middle - TOOLBAR_DP
+        }
+        return EditorHeights(TOP_DP, preview.coerceAtLeast(0f), CONTROL_DP, middle, TOOLBAR_DP)
+    }
+}

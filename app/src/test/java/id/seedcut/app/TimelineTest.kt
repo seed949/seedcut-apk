@@ -172,3 +172,41 @@ class TimelineTest {
         assertEquals(3, h.undo()); assertEquals(2, h.undo()); assertEquals(1, h.undo()); assertNull(h.undo())
     }
 }
+
+class EditorLayoutTest {
+    @Test fun tallPhonePreviewLargeToolbarVisible() {
+        // Layar Seed ~1080x2400 portrait (~850dp usable)
+        val h = EditorLayout.heights(850f, panelOpen = false,
+            hasMusic = false, hasSubtitles = false, fullscreen = false)
+        assertEquals(850f, h.total, 0.01f)
+        assertEquals(68f, h.toolbar, 0.01f)
+        assertTrue("preview ${h.preview}", h.preview >= 850f * 0.50f)
+        assertTrue("preview ${h.preview}", h.preview <= 850f * 0.60f)
+        assertTrue("middle ${h.middle}", h.middle >= 150f)
+    }
+    @Test fun panelOpenKeepsPreviewAndToolbar() {
+        val h = EditorLayout.heights(850f, panelOpen = true,
+            hasMusic = true, hasSubtitles = true, fullscreen = false)
+        assertEquals(850f, h.total, 0.01f)
+        assertEquals(68f, h.toolbar, 0.01f)
+        assertTrue(h.preview >= 400f)
+        assertTrue(h.middle >= 200f)
+    }
+    @Test fun shortScreenPreviewNeverCollapses() {
+        for (screen in listOf(560f, 640f, 720f)) {
+            val h = EditorLayout.heights(screen, panelOpen = true,
+                hasMusic = true, hasSubtitles = true, fullscreen = false)
+            assertEquals(screen, h.total, 0.01f)
+            assertEquals(68f, h.toolbar, 0.01f)
+            assertTrue("screen $screen preview ${h.preview}", h.preview >= 240f)
+            assertTrue(h.middle >= EditorLayout.MIN_MIDDLE_DP)
+        }
+    }
+    @Test fun fullscreenPreviewFills() {
+        val h = EditorLayout.heights(850f, panelOpen = false,
+            hasMusic = false, hasSubtitles = false, fullscreen = true)
+        assertEquals(850f, h.total, 0.01f)
+        assertTrue(h.preview > 700f)
+        assertEquals(0f, h.toolbar, 0.01f)
+    }
+}

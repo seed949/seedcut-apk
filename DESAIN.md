@@ -72,3 +72,16 @@ Fade, Trim); ketuk area kosong timeline -> toolbar utama. Trim seret handle
 putih di ujung klip terpilih. Ini menggantikan pilihan "playhead bergerak"
 di design-it-twice di atas. Belum terbukti di HP: scrub geser timeline,
 playhead tengah saat memutar, zoom +/-, thumbnail, drag trim.
+
+### Perbaikan darurat 2.3-native (12 Des 2026, screenshot Seed 05:31)
+2.2 rusak di HP: pratinjau tidak tampil, toolbar hilang, playhead sepanjang
+layar, klip hitam. Akar masalah dari kode: Box timeline tanpa tinggi
+eksplisit berisi playhead fillMaxHeight() -> di Compose timeline mengembang
+ke tinggi maksimum Column, pratinjau weight(1f) kolaps ke 0, toolbar
+terdorong keluar layar. Perbaikan: geometri vertikal eksplisit
+EditorLayout.heights() (diuji unit test): bar atas 56dp, pratinjau ~58%
+layar, kontrol 40dp, area timeline/panel sisa terukur, toolbar 68dp selalu
+terlihat; jumlah persis tinggi layar. Status/progress jadi overlay pratinjau
+supaya tidak mengubah geometri. Filmstrip sekarang 6 frame asli tersebar di
+rentang trim (bukan frame 0 yang sering hitam), label kecil di atasnya.
+Belum terbukti di HP Seed sampai screenshot berikutnya.

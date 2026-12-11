@@ -101,31 +101,51 @@ private fun durationMs(ctx: android.content.Context, uri: Uri): Long = try {
     r.release(); d
 } catch (e: Exception) { 0 }
 
-/** Thumbnail klip: frame video / gambar diperkecil. Null bila gagal (kotak warna). */
-private fun loadThumbnail(ctx: android.content.Context, clip: Clip): Bitmap? = try {
+/** Filmstrip klip: beberapa frame asli tersebar di rentang trim (CapCut),
+ *  bukan satu kotak hitam. Kosong bila semua cara gagal. */
+private fun loadThumbnails(ctx: android.content.Context, clip: Clip): List<Bitmap> {
     val uri = Uri.parse(clip.uri)
-    val raw: Bitmap? = if (clip.isImage) {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        ctx.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        }
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= 240) sample *= 2
-        ctx.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null,
-                BitmapFactory.Options().apply { inSampleSize = sample })
-        }
-    } else {
+    fun scaled(b: Bitmap): Bitmap =
+        if (b.width > 160) Bitmap.createScaledBitmap(b, 160,
+            (160f * b.height / b.width).toInt().coerceAtLeast(1), true) else b
+    if (clip.isImage) {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 240) sample *= 2
+            val bmp = ctx.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null,
+                    BitmapFactory.Options().apply { inSampleSize = sample })
+            }
+            listOfNotNull(bmp?.let { scaled(it) })
+        } catch (e: Exception) { emptyList() }
+    }
+    val frames = mutableListOf<Bitmap>()
+    try {
         val r = MediaMetadataRetriever(); r.setDataSource(ctx, uri)
-        val frame = r.getFrameAtTime(clip.trimStartMs * 1000,
-            MediaMetadataRetriever.OPTION_PREVIOUS_SYNC)
-        r.release(); frame
+        val span = (clip.trimEndMs - clip.trimStartMs).coerceAtLeast(1)
+        for (i in 0 until 6) {
+            // Hindari frame 0 yang sering hitam: mulai 5% masuk klip.
+            val tMs = clip.trimStartMs + span * (5 + i * 18) / 100
+            val f = r.getFrameAtTime(tMs * 1000,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: r.getFrameAtTime(tMs * 1000,
+                    MediaMetadataRetriever.OPTION_PREVIOUS_SYNC)
+            if (f != null) frames += scaled(f)
+        }
+        r.release()
+    } catch (e: Exception) { }
+    if (frames.isEmpty() && android.os.Build.VERSION.SDK_INT >= 29) {
+        try {
+            frames += scaled(ctx.contentResolver.loadThumbnail(
+                uri, android.util.Size(240, 240), null))
+        } catch (e: Exception) { }
     }
-    raw?.let {
-        if (it.width > 240) Bitmap.createScaledBitmap(it, 240, (240f * it.height / it.width).toInt().coerceAtLeast(1), true)
-        else it
-    }
-} catch (e: Exception) { null }
+    return frames
+}
 
 @OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 @Composable
@@ -318,21 +338,27 @@ fun EditorScreen() {
     val totalMs = Timeline.totalMs(clips)
 
     // Thumbnail cache per klip (uri + titik trim awal, dibulatkan ke detik).
-    val thumbCache = remember { mutableStateMapOf<String, Bitmap?>() }
+    val thumbCache = remember { mutableStateMapOf<String, List<Bitmap>>() }
     clips.forEach { clip ->
-        val key = clip.uri + "@" + (clip.trimStartMs / 1000)
+        val key = clip.uri + "@" + (clip.trimStartMs / 1000) + "-" + (clip.trimEndMs / 1000)
         key(key) {
             LaunchedEffect(key) {
                 if (!thumbCache.containsKey(key)) {
-                    thumbCache[key] = withContext(Dispatchers.IO) { loadThumbnail(ctx, clip) }
+                    thumbCache[key] = withContext(Dispatchers.IO) { loadThumbnails(ctx, clip) }
                 }
             }
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Bg)) {
+    val panelVisible = panelOpen && (selected < 0 || clipTool.isNotEmpty())
+    // Geometri eksplisit anti-kolaps (bug 2.2: playhead fillMaxHeight di Box
+    // timeline tanpa tinggi menelan layar, pratinjau kolaps, toolbar hilang).
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
+    val layout = EditorLayout.heights(maxHeight.value, panelVisible && !fullscreen,
+        musicName.isNotEmpty(), subtitles.isNotEmpty(), fullscreen)
+    Column(Modifier.fillMaxSize()) {
         // ---- Bar atas (CapCut): X kiri, resolusi + Export kanan ----
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        Row(Modifier.fillMaxWidth().height(layout.top.dp).padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (clips.isEmpty()) status = "Belum ada proyek." else showClear = true }) {
                 Text("✕", color = TextMain, fontSize = 20.sp)
@@ -354,7 +380,7 @@ fun EditorScreen() {
         }
 
         // ---- Pratinjau besar ----
-        Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black), Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(layout.preview.dp).background(Color.Black), Alignment.Center) {
             if (clips.isEmpty()) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(76.dp).clip(CircleShape).background(Panel2)
@@ -372,7 +398,10 @@ fun EditorScreen() {
                 Box(canvasMod, Alignment.Center) {
                     AndroidView(factory = { PlayerView(it).apply {
                         this.player = player; useController = false
+                        setShutterBackgroundColor(AColor.BLACK)
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                     } }, update = { view ->
+                        if (view.player !== player) view.player = player
                         view.resizeMode = if (canvasRatio > 0f)
                             androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -387,6 +416,18 @@ fun EditorScreen() {
                             .border(1.dp, Color.White.copy(alpha = 0.8f))
                             .padding(horizontal = 10.dp, vertical = 4.dp))
                 }
+                if (status.isNotEmpty()) {
+                    Text(status, color = AccentText, fontSize = 13.sp,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(10.dp)
+                            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                            .clickable { status = "" }
+                            .padding(horizontal = 10.dp, vertical = 5.dp))
+                }
+                if (exporting) {
+                    LinearProgressIndicator(progress = { progress / 100f },
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                        color = Accent)
+                }
                 if (activeSubtitle != null) {
                     Text(activeSubtitle.text, color = Color.White, fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
@@ -397,7 +438,7 @@ fun EditorScreen() {
         }
 
         // ---- Baris kontrol ramping bawah pratinjau (studi CapCut) ----
-        Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp)) {
+        Box(Modifier.fillMaxWidth().height(layout.control.dp).padding(horizontal = 12.dp)) {
             Text("${Timeline.format(playheadMs)} / ${Timeline.format(totalMs)}",
                 color = TextDim, fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.CenterStart))
@@ -436,7 +477,6 @@ fun EditorScreen() {
         }
 
         if (!fullscreen) {
-            val panelVisible = panelOpen && (selected < 0 || clipTool.isNotEmpty())
             if (!panelVisible) {
             // ---- Timeline strip tipis: playhead tetap di tengah, timeline bergerak ----
             LaunchedEffect(playheadMs, isPlaying, zoom) {
@@ -445,7 +485,7 @@ fun EditorScreen() {
                         (TimelineLayout.offsetDpForMs(clips, playheadMs, zoom) * density).toInt())
                 }
             }
-            Box(Modifier.fillMaxWidth().background(Panel).padding(vertical = 6.dp)
+            Box(Modifier.fillMaxWidth().height(layout.middle.dp).background(Panel).padding(vertical = 6.dp)
                 .onSizeChanged { timelineViewportPx = it.width }
                 .pointerInput(Unit) {
                     // Ketuk area kosong timeline = kembali ke toolbar utama
@@ -478,8 +518,8 @@ fun EditorScreen() {
                                 Row(horizontalArrangement = Arrangement.spacedBy(TimelineLayout.CLIP_GAP_DP.dp)) {
                                     clips.forEachIndexed { i, clip ->
                                         val w = TimelineLayout.clipWidthDp(clip.effectiveMs, zoom)
-                                        val key = clip.uri + "@" + (clip.trimStartMs / 1000)
-                                        Box(Modifier.width(w.dp).height(40.dp)
+                                        val key = clip.uri + "@" + (clip.trimStartMs / 1000) + "-" + (clip.trimEndMs / 1000)
+                                        Box(Modifier.width(w.dp).height(56.dp)
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(Panel2)
                                             .then(if (i == selected)
@@ -492,22 +532,28 @@ fun EditorScreen() {
                                                     seekGlobal(offsets[i] + (frac * clip.effectiveMs).toLong(), select = true)
                                                 }
                                             }) {
-                                            thumbCache[key]?.let { bmp ->
-                                                // Filmstrip: thumbnail berulang rapat ala CapCut
+                                            val frames = thumbCache[key].orEmpty()
+                                            if (frames.isNotEmpty()) {
+                                                // Filmstrip frame asli tersebar di klip (CapCut)
                                                 Row(Modifier.fillMaxSize()) {
-                                                    val tiles = (w / 28f).toInt().coerceIn(1, 16)
-                                                    repeat(tiles) {
+                                                    val tiles = (w / 36f).toInt().coerceIn(1, 18)
+                                                    repeat(tiles) { t ->
+                                                        val bmp = frames[t * frames.size / tiles]
                                                         Image(bmp.asImageBitmap(), contentDescription = null,
                                                             contentScale = ContentScale.Crop,
-                                                            modifier = Modifier.width(28.dp).fillMaxHeight())
+                                                            modifier = Modifier.width(36.dp).fillMaxHeight())
                                                     }
                                                 }
+                                            } else {
+                                                Text(if (clip.isImage) "🖼" else "▶",
+                                                    color = TextDim, fontSize = 20.sp,
+                                                    modifier = Modifier.align(Alignment.Center))
                                             }
-                                            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                                                .background(Color.Black.copy(alpha = 0.55f))
+                                            Box(Modifier.align(Alignment.TopStart)
+                                                .background(Color.Black.copy(alpha = 0.45f))
                                                 .padding(horizontal = 4.dp, vertical = 1.dp)) {
                                                 Text("${clip.name} · ${Timeline.format(clip.effectiveMs)}",
-                                                    color = Color.White, fontSize = 10.sp, maxLines = 1,
+                                                    color = Color.White, fontSize = 9.sp, maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis)
                                             }
                                             if (i == selected) {
@@ -542,7 +588,7 @@ fun EditorScreen() {
                                         }
                                     }
                                     // Tombol tambah klip di ujung trek
-                                    Box(Modifier.width(44.dp).height(40.dp).clip(RoundedCornerShape(6.dp))
+                                    Box(Modifier.width(44.dp).height(56.dp).clip(RoundedCornerShape(6.dp))
                                         .background(Panel2)
                                         .clickable { pickMedia.launch(arrayOf("video/*", "image/*")) },
                                         Alignment.Center) { Text("+", color = AccentText, fontSize = 28.sp) }
@@ -599,7 +645,7 @@ fun EditorScreen() {
                                 for (i in 0 until clips.lastIndex) {
                                     val bx = TimelineLayout.offsetDpForMs(clips, offs[i + 1], zoom)
                                     val hasFade = clips[i].fadeOut || clips[i + 1].fadeIn
-                                    Box(Modifier.offset(x = (bx - 11).dp, y = 30.dp)
+                                    Box(Modifier.offset(x = (bx - 11).dp, y = 36.dp)
                                         .size(22.dp).clip(RoundedCornerShape(4.dp))
                                         .background(Color.White)
                                         .then(if (hasFade) Modifier.border(2.dp, Accent, RoundedCornerShape(4.dp)) else Modifier)
@@ -625,19 +671,10 @@ fun EditorScreen() {
 
             } // !panelVisible (panel alat menggantikan area timeline)
 
-            if (status.isNotEmpty()) {
-                Text(status, color = AccentText, fontSize = 13.sp,
-                    modifier = Modifier.fillMaxWidth().background(Panel)
-                        .clickable { status = "" }.padding(horizontal = 16.dp, vertical = 6.dp))
-            }
-            if (exporting) {
-                LinearProgressIndicator(progress = { progress / 100f },
-                    modifier = Modifier.fillMaxWidth(), color = Accent)
-            }
-
             // ---- Panel alat (bottom sheet replica: header 48dp, judul tengah, ✓ kanan) ----
             if (panelVisible) {
-            Row(Modifier.fillMaxWidth().height(48.dp).background(Panel)
+            Column(Modifier.fillMaxWidth().height(layout.middle.dp).background(Panel)) {
+            Row(Modifier.fillMaxWidth().height(48.dp)
                 .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(40.dp))
                 Text(when {
@@ -653,7 +690,7 @@ fun EditorScreen() {
                     Text("✓", color = AccentText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            Column(Modifier.fillMaxWidth().height(178.dp).background(Panel)
+            Column(Modifier.fillMaxWidth().weight(1f)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 if (selClip != null && clipTool.isNotEmpty()) {
                     // ---- Panel alat klip terpilih ----
@@ -849,11 +886,12 @@ fun EditorScreen() {
                     }
                 }
             }
+            }
             } // panelOpen
 
             // ---- Toolbar bawah kontekstual (CapCut) ----
             // Klip terpilih -> alat klip + panah kembali; kosong -> toolbar utama.
-            Row(Modifier.fillMaxWidth().background(Bg)
+            Row(Modifier.fillMaxWidth().height(layout.toolbar.dp).background(Bg)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -896,6 +934,7 @@ fun EditorScreen() {
             }
         }
     }
+    } // BoxWithConstraints
 
     if (showClear) {
         AlertDialog(onDismissRequest = { showClear = false },
