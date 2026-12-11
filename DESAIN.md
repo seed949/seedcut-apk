@@ -48,3 +48,27 @@ Dipindahkan ke native 2.2:
 - **GridOpsi** (#6) untuk filter: sel 72dp, terpilih border aksen 2dp + ✓. **StripChip** (#7) kecepatan/posisi teks. **TombolExport** (#15) + dialog S15 (720p/1080p/4K + progress #16). **EmptyState** (#27) tombol + besar. **ModalKonfirmasi** (#23) tutup proyek. Radius sm6/md10/pill, skala teks 12/14/16, spasi kelipatan 4 (token).
 
 Belum dipindahkan (jujur, dari features.csv/recon): daftar proyek tersimpan + auto-save, rasio kanvas, zoom timeline, drag susun ulang klip (sementara tombol geser), stiker, efek (bukan filter), animasi In/Out/Combo, cutout/hapus latar, auto caption, keyframe, reverse/freeze/crop, pisah audio, voiceover, template, panel Adjust slider, transisi dissolve + durasi + apply-to-all, ekspor frame-rate/format. Alasan sama seperti Fase 2/3: mesin native belum mendukungnya secara jujur; tombol pajangan dilarang. Skor paritas replica-diff tidak dihitung ulang untuk native karena features.csv kolom clone masih milik web M6 — jangan klaim angka.
+
+### Revisi patokan tutorial CapCut (12 Des 2026, perintah Seed)
+Seed: "Kamu nonton YouTube sana, di dalam aplikasi capcut itu seperti apa" dan
+"Minimal pas editing video sama lah, ga kaya webview". Layout layar editing
+mengikuti tutorial/interface CapCut mobile yang ditonton (Primal Video guide +
+Creators College interface breakdown), 4 area:
+1. Bar atas: X kiri, pilihan resolusi (1080P) + tombol Export kanan.
+2. Pratinjau besar paruh atas; baris kontrol kecil di bawahnya:
+   play/pause, waktu berjalan/total, undo/redo panah melengkung, fullscreen
+   (+ tombol zoom timeline −/+ pengganti pinch, yang bekerja).
+3. Timeline strip tengah: klip thumbnail berurutan, garis playhead putih
+   tipis TETAP DI TENGAH dan timeline bergerak di bawahnya saat digeser
+   (geser = scrub ke waktu di garis tengah), + di ujung trek utama, kotak
+   putih kecil di antara dua klip untuk transisi fade, trek musik hijau dan
+   trek teks kuning di bawah trek utama.
+4. Toolbar bawah ikon+label geser samping: Edit, Audio, Teks, Overlay,
+   Filter, Transisi, Tambah (hanya yang berfungsi; Rasio/stiker/efek tidak
+   ditampilkan karena mesin belum mendukung — bukan pajangan).
+Perilaku kunci: ketuk klip -> bingkai putih -> toolbar berubah jadi alat klip
+(← Kembali, Bagi di playhead, Kecepatan, Volume, Duplikat, Hapus, Filter,
+Fade, Trim); ketuk area kosong timeline -> toolbar utama. Trim seret handle
+putih di ujung klip terpilih. Ini menggantikan pilihan "playhead bergerak"
+di design-it-twice di atas. Belum terbukti di HP: scrub geser timeline,
+playhead tengah saat memutar, zoom +/-, thumbnail, drag trim.

@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +47,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Token editor dari replica/design/tokens.json (diukur dari screenshot CapCut,
@@ -80,7 +82,8 @@ class MainActivity : ComponentActivity() {
 private data class EditorState(val clips: List<Clip>, val subtitles: List<Subtitle>)
 private enum class Tool(val icon: String, val label: String) {
     EDIT("✂", "Edit"), AUDIO("♪", "Audio"), TEKS("T", "Teks"),
-    FILTER("◐", "Filter"), TRANSISI("⇄", "Transisi"), TAMBAH("+", "Tambah")
+    OVERLAY("▦", "Overlay"), FILTER("◐", "Filter"),
+    TRANSISI("⇄", "Transisi"), TAMBAH("+", "Tambah")
 }
 
 private fun queryName(ctx: android.content.Context, uri: Uri): String {
@@ -150,7 +153,14 @@ fun EditorScreen() {
     var showExport by remember { mutableStateOf(false) }
     var showClear by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
-    var panelOpen by remember { mutableStateOf(true) }
+    var panelOpen by remember { mutableStateOf(false) }
+    var exportHeight by remember { mutableIntStateOf(1080) }
+    var zoom by remember { mutableFloatStateOf(TimelineLayout.DP_PER_SECOND) }
+    var clipTool by remember { mutableStateOf("") } // speed/volume/filter/fade/trim
+    val tlScroll = rememberScrollState()
+    var timelineViewportPx by remember { mutableIntStateOf(0) }
+    var scrubbing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val history = remember { History(EditorState(emptyList(), emptyList())) }
     var historyTick by remember { mutableIntStateOf(0) }
@@ -202,7 +212,9 @@ fun EditorScreen() {
         player.setPlaybackSpeed(clip.speed)
     }
 
-    fun seekGlobal(ms: Long) {
+    // Playhead TETAP DI TENGAH layar (CapCut): scroll timeline = posisi waktu.
+    // Padding konten = setengah lebar viewport, jadi scrollPx == offset waktu.
+    fun seekGlobal(ms: Long, select: Boolean = false) {
         if (clips.isEmpty()) return
         val offsets = Timeline.startOffsetsMs(clips)
         var idx = clips.lastIndex
@@ -210,8 +222,36 @@ fun EditorScreen() {
             if (ms < offsets[i] + clips[i].effectiveMs) { idx = i; break }
         }
         val local = ((ms - offsets[idx]) * clips[idx].speed).toLong()
-        selected = idx
+        if (select) { selected = idx; clipTool = ""; panelOpen = false }
+        playheadMs = ms.coerceIn(0, Timeline.totalMs(clips))
         player.seekTo(idx, local.coerceIn(0, clips[idx].durationMs))
+        if (!scrubbing) scope.launch {
+            tlScroll.scrollTo((TimelineLayout.offsetDpForMs(clips, playheadMs, zoom) * density).toInt())
+        }
+    }
+
+    // Geser timeline dengan jari = scrub: waktu di garis tengah jadi playhead.
+    LaunchedEffect(tlScroll, clips, zoom) {
+        snapshotFlow { tlScroll.isScrollInProgress }.collect { inProgress ->
+            if (inProgress) { scrubbing = true; player.pause() }
+            else if (scrubbing) {
+                scrubbing = false
+                seekGlobal(TimelineLayout.msForOffsetDp(clips, tlScroll.value / density, zoom))
+            }
+        }
+    }
+    LaunchedEffect(tlScroll, clips, zoom) {
+        snapshotFlow { tlScroll.value }.collect { v ->
+            if (tlScroll.isScrollInProgress && clips.isNotEmpty()) {
+                val ms = TimelineLayout.msForOffsetDp(clips, v / density, zoom)
+                playheadMs = ms
+                val offsets = Timeline.startOffsetsMs(clips)
+                var idx = clips.lastIndex
+                for (i in clips.indices) if (ms < offsets[i] + clips[i].effectiveMs) { idx = i; break }
+                player.seekTo(idx, ((ms - offsets[idx]) * clips[idx].speed).toLong()
+                    .coerceIn(0, clips[idx].durationMs))
+            }
+        }
     }
 
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -223,7 +263,7 @@ fun EditorScreen() {
             if (dur <= 0) null else Clip(uri.toString(), queryName(ctx, uri), isImage, dur)
         }
         clips = clips + added
-        if (selected < 0 && clips.isNotEmpty()) selected = 0
+        selected = -1; clipTool = "" // toolbar utama, seperti CapCut habis impor
     }
     val pickMusic = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -235,6 +275,34 @@ fun EditorScreen() {
     val clipsLatest = rememberUpdatedState(clips)
     fun updateClip(i: Int, clip: Clip) {
         clips = clipsLatest.value.toMutableList().also { if (i in it.indices) it[i] = clip }
+    }
+
+    fun splitAtPlayhead() {
+        if (clips.isEmpty()) return
+        val idx = player.currentMediaItemIndex.coerceIn(0, clips.lastIndex)
+        val target = clips[idx]
+        val sourceMs = target.trimStartMs + player.currentPosition
+        val out = Timeline.split(clips, idx, sourceMs)
+        if (out.size == clips.size) {
+            status = "Bagi gagal: playhead terlalu dekat awal/akhir klip. Geser timeline ke tengah klip."
+        } else {
+            clips = out; selected = idx + 1; clipTool = ""
+            status = "Klip dibagi di ${Timeline.format(playheadMs)}."
+        }
+    }
+
+    fun startExport() {
+        if (clips.isEmpty() || exporting) return
+        exporting = true; progress = 0; status = ""
+        Exporter.export(ctx, clips, musicUri, musicVolume,
+            TextSpec(text, textSize, textColors[textColorIdx], textPos),
+            subtitles, exportHeight,
+            onProgress = { p -> progress = p },
+            onDone = { name ->
+                exporting = false
+                status = if (name != null) "Selesai: Download/$name"
+                else "Ekspor gagal — coba resolusi lebih rendah atau klip lain."
+            })
     }
 
     val activeSubtitle = Timeline.subtitleAt(subtitles, playheadMs)
@@ -261,24 +329,26 @@ fun EditorScreen() {
     }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
-        // ---- Bar atas ramping ----
+        // ---- Bar atas (CapCut): X kiri, resolusi + Export kanan ----
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (clips.isEmpty()) status = "Belum ada proyek." else showClear = true }) {
                 Text("✕", color = TextMain, fontSize = 20.sp)
             }
-            Text("SeedCut", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            val tick = historyTick
-            IconButton(enabled = history.canUndo, onClick = {
-                history.undo()?.let { clips = it.clips; subtitles = it.subtitles; historyTick++ }
-            }) { Text("↩", color = if (history.canUndo) TextMain else TextDim, fontSize = 20.sp) }
-            IconButton(enabled = history.canRedo, onClick = {
-                history.redo()?.let { clips = it.clips; subtitles = it.subtitles; historyTick++ }
-            }) { Text("↪", color = if (history.canRedo) TextMain else TextDim, fontSize = 20.sp) }
-            Button(enabled = clips.isNotEmpty() && !exporting, onClick = { showExport = true },
+            // Pilihan resolusi ekspor (ketuk untuk ganti)
+            Box(Modifier.clip(RoundedCornerShape(50)).background(Panel2)
+                .clickable { showExport = true }
+                .padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Text(if (exportHeight == 2160) "4K" else "${exportHeight}P",
+                    color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(enabled = clips.isNotEmpty() && !exporting, onClick = { startExport() },
                 colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
-                shape = RoundedCornerShape(50)) { Text("Ekspor", fontWeight = FontWeight.Bold) }
+                shape = RoundedCornerShape(50)) {
+                Text(if (exporting) "Mengekspor…" else "Export", fontWeight = FontWeight.Bold)
+            }
         }
 
         // ---- Pratinjau besar ----
@@ -310,50 +380,71 @@ fun EditorScreen() {
             }
         }
 
-        // ---- Transport ----
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        // ---- Baris kontrol bawah pratinjau (CapCut): play, waktu, undo/redo, fullscreen ----
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
+            IconButton(enabled = clips.isNotEmpty(), onClick = {
+                if (player.isPlaying) player.pause() else player.play()
+            }) { Text(if (isPlaying) "⏸" else "▶", color = TextMain, fontSize = 24.sp) }
             Text("${Timeline.format(playheadMs)} / ${Timeline.format(totalMs)}",
                 color = TextDim, fontSize = 14.sp)
             Spacer(Modifier.weight(1f))
+            val tick = historyTick
+            IconButton(enabled = history.canUndo, onClick = {
+                history.undo()?.let { clips = it.clips; subtitles = it.subtitles; selected = -1; historyTick++ }
+            }) { Text("↩", color = if (history.canUndo) TextMain else TextDim, fontSize = 20.sp) }
+            IconButton(enabled = history.canRedo, onClick = {
+                history.redo()?.let { clips = it.clips; subtitles = it.subtitles; selected = -1; historyTick++ }
+            }) { Text("↪", color = if (history.canRedo) TextMain else TextDim, fontSize = 20.sp) }
+            // Zoom timeline (pengganti pinch, tombol yang bekerja)
             IconButton(enabled = clips.isNotEmpty(), onClick = {
-                if (player.isPlaying) player.pause() else player.play()
-            }) { Text(if (isPlaying) "⏸" else "▶", color = TextMain, fontSize = 26.sp) }
-            Spacer(Modifier.weight(1f))
+                zoom = (zoom / 1.5f).coerceAtLeast(8f)
+                scope.launch { tlScroll.scrollTo(
+                    (TimelineLayout.offsetDpForMs(clips, playheadMs, zoom) * density).toInt()) }
+            }) { Text("−", color = TextMain, fontSize = 22.sp) }
+            IconButton(enabled = clips.isNotEmpty(), onClick = {
+                zoom = (zoom * 1.5f).coerceAtMost(88f)
+                scope.launch { tlScroll.scrollTo(
+                    (TimelineLayout.offsetDpForMs(clips, playheadMs, zoom) * density).toInt()) }
+            }) { Text("+", color = TextMain, fontSize = 20.sp) }
             IconButton(onClick = { fullscreen = !fullscreen }) {
                 Text(if (fullscreen) "⤡" else "⛶", color = TextMain, fontSize = 20.sp)
             }
         }
 
         if (!fullscreen) {
-            // ---- Timeline visual ----
-            val tlScroll = rememberScrollState()
-            LaunchedEffect(playheadMs, isPlaying) {
-                if (isPlaying && clips.isNotEmpty()) {
-                    val xPx = (TimelineLayout.offsetDpForMs(clips, playheadMs) * density).toInt()
-                    if (xPx < tlScroll.value || xPx > tlScroll.value + 700) {
-                        tlScroll.scrollTo((xPx - 200).coerceAtLeast(0))
-                    }
+            // ---- Timeline visual: playhead tetap di tengah, timeline bergerak ----
+            LaunchedEffect(playheadMs, isPlaying, zoom) {
+                if (isPlaying && !scrubbing && clips.isNotEmpty()) {
+                    tlScroll.scrollTo(
+                        (TimelineLayout.offsetDpForMs(clips, playheadMs, zoom) * density).toInt())
                 }
             }
-            Box(Modifier.fillMaxWidth().background(Panel).padding(vertical = 6.dp)) {
+            Box(Modifier.fillMaxWidth().background(Panel).padding(vertical = 6.dp)
+                .onSizeChanged { timelineViewportPx = it.width }
+                .pointerInput(Unit) {
+                    // Ketuk area kosong timeline = kembali ke toolbar utama
+                    detectTapGestures { selected = -1; clipTool = "" }
+                }) {
                 if (clips.isEmpty()) {
                     Text("Timeline kosong — tambah video/foto dulu.",
                         color = TextDim, fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp))
                 } else {
-                    val totalWidth = TimelineLayout.totalWidthDp(clips)
-                    Box(Modifier.horizontalScroll(tlScroll).padding(horizontal = 16.dp)) {
+                    val totalWidth = TimelineLayout.totalWidthDp(clips, zoom)
+                    val padDp = if (timelineViewportPx > 0) timelineViewportPx / density / 2f else 180f
+                    Box(Modifier.horizontalScroll(tlScroll).padding(horizontal = padDp.dp)) {
                         Box(Modifier.width((totalWidth + 72).dp)) {
                             Column {
                                 // Penggaris waktu (ketuk = seek)
                                 Box(Modifier.fillMaxWidth().height(18.dp)
                                     .pointerInput(clips) {
                                         detectTapGestures { offset ->
-                                            seekGlobal(TimelineLayout.msForOffsetDp(clips, offset.x / density))
+                                            selected = -1; clipTool = ""
+                                            seekGlobal(TimelineLayout.msForOffsetDp(clips, offset.x / density, zoom))
                                         }
                                     }) {
-                                    TimelineLayout.rulerTicks(clips).forEach { (t, x) ->
+                                    TimelineLayout.rulerTicks(clips, dpPerSecond = zoom).forEach { (t, x) ->
                                         Text(Timeline.format(t), color = TextDim, fontSize = 10.sp,
                                             modifier = Modifier.offset(x = x.dp))
                                     }
@@ -361,7 +452,7 @@ fun EditorScreen() {
                                 // Trek video
                                 Row(horizontalArrangement = Arrangement.spacedBy(TimelineLayout.CLIP_GAP_DP.dp)) {
                                     clips.forEachIndexed { i, clip ->
-                                        val w = TimelineLayout.clipWidthDp(clip.effectiveMs)
+                                        val w = TimelineLayout.clipWidthDp(clip.effectiveMs, zoom)
                                         val key = clip.uri + "@" + (clip.trimStartMs / 1000)
                                         Box(Modifier.width(w.dp).height(48.dp)
                                             .clip(RoundedCornerShape(6.dp))
@@ -373,7 +464,7 @@ fun EditorScreen() {
                                                 detectTapGestures { offset ->
                                                     val offsets = Timeline.startOffsetsMs(clips)
                                                     val frac = (offset.x / (w * density)).coerceIn(0f, 1f)
-                                                    seekGlobal(offsets[i] + (frac * clip.effectiveMs).toLong())
+                                                    seekGlobal(offsets[i] + (frac * clip.effectiveMs).toLong(), select = true)
                                                 }
                                             }) {
                                             thumbCache[key]?.let { bmp ->
@@ -397,7 +488,7 @@ fun EditorScreen() {
                                                             change.consume()
                                                             val cur = clipsLatest.value.getOrNull(i)
                                                                 ?: return@detectHorizontalDragGestures
-                                                            val d = TimelineLayout.trimDeltaMs(cur, drag / density)
+                                                            val d = TimelineLayout.trimDeltaMs(cur, drag / density, zoom)
                                                             updateClip(i, Timeline.trim(cur, cur.trimStartMs + d, cur.trimEndMs))
                                                         }
                                                     }, Alignment.Center) {
@@ -410,7 +501,7 @@ fun EditorScreen() {
                                                             change.consume()
                                                             val cur = clipsLatest.value.getOrNull(i)
                                                                 ?: return@detectHorizontalDragGestures
-                                                            val d = TimelineLayout.trimDeltaMs(cur, drag / density)
+                                                            val d = TimelineLayout.trimDeltaMs(cur, drag / density, zoom)
                                                             updateClip(i, Timeline.trim(cur, cur.trimStartMs, cur.trimEndMs + d))
                                                         }
                                                     }, Alignment.Center) {
@@ -431,7 +522,7 @@ fun EditorScreen() {
                                     Box(Modifier.width(totalWidth.dp).height(26.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(Color(0xFF14532D))
-                                        .clickable { tool = Tool.AUDIO }
+                                        .clickable { selected = -1; tool = Tool.AUDIO; panelOpen = true }
                                         .padding(horizontal = 8.dp), Alignment.CenterStart) {
                                         Text("♪ $musicName", color = Success, fontSize = 12.sp,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -442,13 +533,13 @@ fun EditorScreen() {
                                     Spacer(Modifier.height(4.dp))
                                     Box(Modifier.width(totalWidth.dp).height(26.dp)) {
                                         subtitles.forEach { sub ->
-                                            val x = TimelineLayout.offsetDpForMs(clips, sub.startMs)
-                                            val wSub = (TimelineLayout.offsetDpForMs(clips, sub.endMs) - x)
+                                            val x = TimelineLayout.offsetDpForMs(clips, sub.startMs, zoom)
+                                            val wSub = (TimelineLayout.offsetDpForMs(clips, sub.endMs, zoom) - x)
                                                 .coerceAtLeast(36f)
                                             Box(Modifier.offset(x = x.dp).width(wSub.dp).height(26.dp)
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .background(Warning)
-                                                .clickable { seekGlobal(sub.startMs); tool = Tool.TEKS }
+                                                .clickable { selected = -1; seekGlobal(sub.startMs); tool = Tool.TEKS; panelOpen = true }
                                                 .padding(horizontal = 6.dp), Alignment.CenterStart) {
                                                 Text(sub.text, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp,
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -462,25 +553,29 @@ fun EditorScreen() {
                             if (clips.size > 1) {
                                 val offs = Timeline.startOffsetsMs(clips)
                                 for (i in 0 until clips.lastIndex) {
-                                    val bx = TimelineLayout.offsetDpForMs(clips, offs[i + 1])
+                                    val bx = TimelineLayout.offsetDpForMs(clips, offs[i + 1], zoom)
                                     val hasFade = clips[i].fadeOut || clips[i + 1].fadeIn
-                                    Box(Modifier.offset(x = (bx - 12).dp, y = 30.dp)
-                                        .size(24.dp).clip(RoundedCornerShape(6.dp))
-                                        .background(if (hasFade) Accent else Panel2)
-                                        .clickable { selected = i; tool = Tool.TRANSISI; panelOpen = true },
+                                    Box(Modifier.offset(x = (bx - 11).dp, y = 30.dp)
+                                        .size(22.dp).clip(RoundedCornerShape(4.dp))
+                                        .background(Color.White)
+                                        .then(if (hasFade) Modifier.border(2.dp, Accent, RoundedCornerShape(4.dp)) else Modifier)
+                                        .clickable { selected = i; clipTool = "fade"; panelOpen = true },
                                         Alignment.Center) {
-                                        Text("⇄", color = if (hasFade) Color.White else TextDim, fontSize = 13.sp)
+                                        Text("⇄", color = Color.Black, fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
-                            // Garis playhead putih 2dp + handle segitiga di ruler (replica Playhead)
-                            val phX = TimelineLayout.offsetDpForMs(clips, playheadMs)
-                            Box(Modifier.offset(x = phX.dp).width(2.dp).fillMaxHeight()
-                                .background(Color.White))
-                            Text("▼", color = Color.White, fontSize = 10.sp,
-                                modifier = Modifier.offset(x = (phX - 5).dp, y = 0.dp))
+                            // (playhead digambar tetap di tengah, di luar konten scroll)
                         }
                     }
+                }
+                if (clips.isNotEmpty()) {
+                    // Garis playhead putih tipis TETAP DI TENGAH (CapCut)
+                    Box(Modifier.align(Alignment.TopCenter).width(2.dp).fillMaxHeight()
+                        .background(Color.White))
+                    Text("▼", color = Color.White, fontSize = 11.sp,
+                        modifier = Modifier.align(Alignment.TopCenter))
                 }
             }
 
@@ -495,11 +590,17 @@ fun EditorScreen() {
             }
 
             // ---- Panel alat (bottom sheet replica: header 48dp, judul tengah, ✓ kanan) ----
-            if (panelOpen) {
+            if (panelOpen && (selected < 0 || clipTool.isNotEmpty())) {
             Row(Modifier.fillMaxWidth().height(48.dp).background(Panel)
                 .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(40.dp))
-                Text(tool.label, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                Text(when {
+                        selClip != null && clipTool.isNotEmpty() -> when (clipTool) {
+                            "speed" -> "Kecepatan"; "volume" -> "Volume"; "filter" -> "Filter"
+                            "fade" -> "Transisi fade"; "trim" -> "Trim & urutan"; else -> "Klip"
+                        }
+                        else -> tool.label
+                    }, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 IconButton(onClick = { panelOpen = false }) {
@@ -508,73 +609,104 @@ fun EditorScreen() {
             }
             Column(Modifier.fillMaxWidth().height(196.dp).background(Panel)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                when (tool) {
-                    Tool.EDIT -> {
-                        PanelTitle(if (selClip != null) "Edit klip ${selected + 1}: ${selClip.name}" else "Edit")
-                        if (selClip == null) Hint("Ketuk klip di timeline untuk memilihnya.")
-                        else {
-                            Row(Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ActionBtn("✂ Potong") {
-                                    val idx = player.currentMediaItemIndex.coerceIn(0, clips.lastIndex)
-                                    val target = clips[idx]
-                                    val sourceMs = target.trimStartMs + player.currentPosition
-                                    val out = Timeline.split(clips, idx, sourceMs)
-                                    if (out.size == clips.size) {
-                                        status = "Potong gagal: playhead terlalu dekat awal/akhir klip. Putar lalu pause di tengah klip."
-                                    } else {
-                                        clips = out; selected = idx + 1
-                                        status = "Klip dipotong di ${Timeline.format(playheadMs)}."
-                                    }
-                                }
-                                ActionBtn("Duplikat") { clips = Timeline.duplicate(clips, selected) }
-                                ActionBtn("← Geser") {
-                                    clips = Timeline.move(clips, selected, selected - 1)
-                                    selected = (selected - 1).coerceAtLeast(0)
-                                }
-                                ActionBtn("Geser →") {
-                                    clips = Timeline.move(clips, selected, selected + 1)
-                                    selected = (selected + 1).coerceAtMost(clips.lastIndex)
-                                }
-                                ActionBtn("Hapus") {
-                                    clips = clips.filterIndexed { j, _ -> j != selected }
-                                    selected = if (clips.isEmpty()) -1 else 0
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
+                if (selClip != null && clipTool.isNotEmpty()) {
+                    // ---- Panel alat klip terpilih ----
+                    PanelTitle("Klip ${selected + 1}: ${selClip.name}")
+                    when (clipTool) {
+                        "speed" -> {
                             Text("Kecepatan", color = TextDim, fontSize = 13.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Timeline.SPEEDS.forEach { s ->
-                                    ChoiceChip(selClip.speed == s, "${s}x") {
-                                        updateClip(selected, selClip.copy(speed = s))
+                                Timeline.SPEEDS.forEach { sp ->
+                                    ChoiceChip(selClip.speed == sp, "${sp}x") {
+                                        updateClip(selected, selClip.copy(speed = sp))
                                     }
                                 }
                             }
-                            Text("Trim: tarik handle putih di ujung klip, atau geser slider ini.",
+                        }
+                        "volume" -> {
+                            if (selClip.isImage) Hint("Foto tidak punya suara.")
+                            else Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Volume klip ${(selClip.volume * 100).toInt()}%",
+                                    color = TextMain, fontSize = 13.sp)
+                                Slider(selClip.volume, { v ->
+                                    updateClip(selected, selClip.copy(volume = Timeline.clampVolume(v)))
+                                }, valueRange = 0f..1.5f, modifier = Modifier.weight(1f))
+                            }
+                        }
+                        "filter" -> {
+                            Row(Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FilterPreset.entries.forEach { f ->
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.clickable {
+                                            updateClip(selected, selClip.copy(filter = f))
+                                        }) {
+                                        Box(Modifier.size(72.dp).clip(RoundedCornerShape(10.dp))
+                                            .background(filterSwatch(f))
+                                            .then(if (selClip.filter == f)
+                                                Modifier.border(2.dp, Accent, RoundedCornerShape(10.dp))
+                                                else Modifier))
+                                        Text((if (selClip.filter == f) "✓ " else "") + f.label,
+                                            color = if (selClip.filter == f) AccentText else TextDim,
+                                            fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            Hint("Filter terlihat di pratinjau dan terbakar di ekspor.")
+                        }
+                        "fade" -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ChoiceChip(selClip.fadeIn, "Fade masuk") {
+                                    updateClip(selected, selClip.copy(fadeIn = !selClip.fadeIn))
+                                }
+                                ChoiceChip(selClip.fadeOut, "Fade keluar") {
+                                    updateClip(selected, selClip.copy(fadeOut = !selClip.fadeOut))
+                                }
+                            }
+                            Hint("Fade 0,5 detik ke/dari hitam. Transisi antar klip: " +
+                                "fade keluar klip ini + fade masuk klip berikutnya.")
+                        }
+                        "trim" -> {
+                            Text("Seret handle putih di ujung klip, atau geser slider.",
                                 color = TextDim, fontSize = 12.sp)
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Awal ${Timeline.format(selClip.trimStartMs)}", color = TextMain, fontSize = 12.sp)
+                                Text("Awal ${Timeline.format(selClip.trimStartMs)}",
+                                    color = TextMain, fontSize = 12.sp)
                                 Slider(selClip.trimStartMs.toFloat(), { v ->
                                     updateClip(selected, Timeline.trim(selClip, v.toLong(), selClip.trimEndMs))
                                 }, valueRange = 0f..selClip.sourceDurationMs.toFloat(),
                                     modifier = Modifier.weight(1f))
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Akhir ${Timeline.format(selClip.trimEndMs)}", color = TextMain, fontSize = 12.sp)
+                                Text("Akhir ${Timeline.format(selClip.trimEndMs)}",
+                                    color = TextMain, fontSize = 12.sp)
                                 Slider(selClip.trimEndMs.toFloat(), { v ->
                                     updateClip(selected, Timeline.trim(selClip, selClip.trimStartMs, v.toLong()))
                                 }, valueRange = 0f..selClip.sourceDurationMs.toFloat(),
                                     modifier = Modifier.weight(1f))
                             }
-                            if (!selClip.isImage) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Volume klip ${(selClip.volume * 100).toInt()}%",
-                                        color = TextMain, fontSize = 12.sp)
-                                    Slider(selClip.volume, { v ->
-                                        updateClip(selected, selClip.copy(volume = Timeline.clampVolume(v)))
-                                    }, valueRange = 0f..1.5f, modifier = Modifier.weight(1f))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ActionBtn("← Geser urutan") {
+                                    clips = Timeline.move(clips, selected, selected - 1)
+                                    selected = (selected - 1).coerceAtLeast(0)
+                                }
+                                ActionBtn("Geser urutan →") {
+                                    clips = Timeline.move(clips, selected, selected + 1)
+                                    selected = (selected + 1).coerceAtMost(clips.lastIndex)
                                 }
                             }
+                        }
+                    }
+                } else when (tool) {
+                    Tool.EDIT -> {
+                        PanelTitle("Edit")
+                        Hint("Ketuk klip di timeline — toolbar berubah jadi alat klip " +
+                            "(Bagi, Kecepatan, Volume, Duplikat, Hapus, Filter, Fade). " +
+                            "Geser timeline untuk memindahkan playhead di tengah.")
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ActionBtn("✂ Bagi di playhead") { splitAtPlayhead() }
+                            ActionBtn("+ Video/Foto") { pickMedia.launch(arrayOf("video/*", "image/*")) }
                         }
                     }
                     Tool.AUDIO -> {
@@ -591,10 +723,10 @@ fun EditorScreen() {
                                     modifier = Modifier.weight(1f))
                             }
                             ActionBtn("Hapus musik") { musicUri = null; musicName = "" }
-                        } else Hint("Musik latar akan mengulang sampai video selesai.")
+                        } else Hint("Musik latar mengulang sampai video selesai, treknya hijau di timeline.")
                     }
                     Tool.TEKS -> {
-                        PanelTitle("Teks & subtitle")
+                        PanelTitle("Teks subtitle")
                         OutlinedTextField(subtitleText, { subtitleText = it },
                             label = { Text("Teks subtitle") }, modifier = Modifier.fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -619,7 +751,9 @@ fun EditorScreen() {
                                 ActionBtn("Hapus") { subtitles = subtitles.filter { it.id != sub.id } }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
+                    }
+                    Tool.OVERLAY -> {
+                        PanelTitle("Overlay teks")
                         OutlinedTextField(text, { text = it },
                             label = { Text("Teks overlay (seluruh video)") },
                             modifier = Modifier.fillMaxWidth(),
@@ -641,44 +775,12 @@ fun EditorScreen() {
                         }
                     }
                     Tool.FILTER -> {
-                        PanelTitle("Filter" + if (selClip != null) " klip ${selected + 1}" else "")
-                        if (selClip == null) Hint("Ketuk klip di timeline dulu, lalu pilih filter.")
-                        else {
-                            Row(Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                FilterPreset.entries.forEach { f ->
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.clickable {
-                                            updateClip(selected, selClip.copy(filter = f))
-                                        }) {
-                                        Box(Modifier.size(72.dp).clip(RoundedCornerShape(10.dp))
-                                            .background(filterSwatch(f))
-                                            .then(if (selClip.filter == f)
-                                                Modifier.border(2.dp, Accent, RoundedCornerShape(10.dp))
-                                                else Modifier))
-                                        Text((if (selClip.filter == f) "✓ " else "") + f.label, color = if (selClip.filter == f) AccentText else TextDim,
-                                            fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                            Hint("Filter langsung terlihat di pratinjau dan terbakar di ekspor.")
-                        }
+                        PanelTitle("Filter")
+                        Hint("Ketuk klip di timeline dulu, lalu Filter di toolbar klip.")
                     }
                     Tool.TRANSISI -> {
-                        PanelTitle("Transisi" + if (selClip != null) " klip ${selected + 1}" else "")
-                        if (selClip == null) Hint("Ketuk klip di timeline dulu.")
-                        else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ChoiceChip(selClip.fadeIn, "Fade masuk") {
-                                    updateClip(selected, selClip.copy(fadeIn = !selClip.fadeIn))
-                                }
-                                ChoiceChip(selClip.fadeOut, "Fade keluar") {
-                                    updateClip(selected, selClip.copy(fadeOut = !selClip.fadeOut))
-                                }
-                            }
-                            Hint("Fade 0,5 detik ke/dari hitam di awal/akhir klip terpilih. " +
-                                "Untuk transisi antar klip: fade keluar klip ini + fade masuk klip berikutnya.")
-                        }
+                        PanelTitle("Transisi")
+                        Hint("Ketuk kotak putih kecil di antara dua klip untuk fade transisi.")
                     }
                     Tool.TAMBAH -> {
                         PanelTitle("Tambah")
@@ -686,25 +788,52 @@ fun EditorScreen() {
                             ActionBtn("+ Video/Foto") { pickMedia.launch(arrayOf("video/*", "image/*")) }
                             ActionBtn("♪ Musik") { pickMusic.launch(arrayOf("audio/*")) }
                         }
-                        Hint("Klip baru ditambah di ujung timeline.")
+                        Hint("Klip baru ditambah di ujung timeline, atau ketuk + di ujung trek.")
                     }
                 }
             }
-
             } // panelOpen
 
-            // ---- Toolbar bawah ala editor (replica S03: ikon+label, geser horizontal) ----
+            // ---- Toolbar bawah kontekstual (CapCut) ----
+            // Klip terpilih -> alat klip + panah kembali; kosong -> toolbar utama.
             Row(Modifier.fillMaxWidth().background(Bg)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Tool.entries.forEach { t ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.width(68.dp).clip(RoundedCornerShape(10.dp))
-                            .background(if (tool == t) Panel2 else Color.Transparent)
-                            .clickable { tool = t; panelOpen = true }.padding(vertical = 6.dp)) {
-                        Text(t.icon, color = if (tool == t) AccentText else TextMain, fontSize = 22.sp)
-                        Text(t.label, color = if (tool == t) AccentText else TextDim, fontSize = 11.sp)
+                if (selClip != null) {
+                    ToolBtn("←", "Kembali", false) {
+                        selected = -1; clipTool = ""; panelOpen = false
+                    }
+                    ToolBtn("✂", "Bagi", false) { splitAtPlayhead() }
+                    ToolBtn("◔", "Kecepatan", clipTool == "speed") {
+                        clipTool = "speed"; panelOpen = true
+                    }
+                    ToolBtn("🔊", "Volume", clipTool == "volume") {
+                        clipTool = "volume"; panelOpen = true
+                    }
+                    ToolBtn("⧉", "Duplikat", false) {
+                        clips = Timeline.duplicate(clips, selected)
+                        status = "Klip diduplikat."
+                    }
+                    ToolBtn("🗑", "Hapus", false) {
+                        clips = clips.filterIndexed { j, _ -> j != selected }
+                        selected = -1; clipTool = ""; panelOpen = false
+                        status = "Klip dihapus."
+                    }
+                    ToolBtn("◐", "Filter", clipTool == "filter") {
+                        clipTool = "filter"; panelOpen = true
+                    }
+                    ToolBtn("⇄", "Fade", clipTool == "fade") {
+                        clipTool = "fade"; panelOpen = true
+                    }
+                    ToolBtn("↔", "Trim", clipTool == "trim") {
+                        clipTool = "trim"; panelOpen = true
+                    }
+                } else {
+                    Tool.entries.forEach { t ->
+                        ToolBtn(t.icon, t.label, tool == t && panelOpen) {
+                            tool = t; panelOpen = true
+                        }
                     }
                 }
             }
@@ -732,50 +861,49 @@ fun EditorScreen() {
     }
 
     if (showExport) {
-        AlertDialog(onDismissRequest = { if (!exporting) showExport = false },
+        AlertDialog(onDismissRequest = { showExport = false },
             containerColor = Panel, titleContentColor = TextMain, textContentColor = TextDim,
-            title = { Text("Ekspor video") },
+            title = { Text("Resolusi ekspor") },
             text = {
                 Column {
-                    Text("Durasi ${Timeline.format(totalMs)} · tersimpan ke folder Download.",
-                        color = TextDim)
+                    Text("Durasi ${Timeline.format(totalMs)} · hasil tersimpan ke folder Download. " +
+                        "Pilih resolusi, lalu ketuk Export di kanan atas.", color = TextDim)
                     Spacer(Modifier.height(12.dp))
+                    listOf(720 to "720P — cepat", 1080 to "1080P — jernih",
+                        2160 to "4K — tergantung HP").forEach { (h, label) ->
+                        Button(onClick = { exportHeight = h; showExport = false },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (exportHeight == h) Accent else Panel2,
+                                contentColor = Color.White)) {
+                            Text((if (exportHeight == h) "✓ " else "") + label)
+                        }
+                    }
                     if (exporting) {
+                        Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(progress = { progress / 100f },
                             modifier = Modifier.fillMaxWidth(), color = Accent)
                         Text("Mengekspor… $progress%", color = TextMain)
-                    } else {
-                        listOf(720 to "720p — cepat", 1080 to "1080p — jernih",
-                            2160 to "4K — tergantung HP").forEach { (h, label) ->
-                            Button(enabled = clips.isNotEmpty(), onClick = {
-                                exporting = true; progress = 0; status = ""
-                                Exporter.export(ctx, clips, musicUri, musicVolume,
-                                    TextSpec(text, textSize, textColors[textColorIdx], textPos),
-                                    subtitles, h,
-                                    onProgress = { p -> progress = p },
-                                    onDone = { name ->
-                                        exporting = false
-                                        status = if (name != null) "Selesai: Download/$name"
-                                        else "Ekspor $label gagal — coba 1080p atau klip lain."
-                                        if (name != null) showExport = false
-                                    })
-                            }, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Panel2, contentColor = TextMain)) {
-                                Text(label)
-                            }
-                        }
-                    }
-                    if (status.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp)); Text(status, color = AccentText)
                     }
                 }
             },
             confirmButton = {
-                OutlinedButton(enabled = !exporting, onClick = { showExport = false }) {
+                OutlinedButton(onClick = { showExport = false }) {
                     Text("Tutup", color = TextMain)
                 }
             })
+    }
+}
+
+@Composable
+private fun ToolBtn(icon: String, label: String, active: Boolean, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(68.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (active) Panel2 else Color.Transparent)
+            .clickable { onClick() }.padding(vertical = 6.dp)) {
+        Text(icon, color = if (active) AccentText else TextMain, fontSize = 22.sp)
+        Text(label, color = if (active) AccentText else TextDim, fontSize = 11.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

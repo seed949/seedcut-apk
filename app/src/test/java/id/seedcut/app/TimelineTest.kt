@@ -156,6 +156,15 @@ class TimelineTest {
         assertTrue(TimelineLayout.rulerTicks(emptyList()).isEmpty())
     }
 
+    @Test fun zoomScalesTimelineGeometry() {
+        val clips = listOf(clip(10_000, "a"), clip(10_000, "b"))
+        // zoom 2x: lebar & offset dobel, round-trip waktu tetap
+        assertEquals(440f, TimelineLayout.clipWidthDp(10_000, 44f), 0.01f)
+        assertEquals(443f, TimelineLayout.offsetDpForMs(clips, 10_000, 44f), 0.01f)
+        assertEquals(10_000L, TimelineLayout.msForOffsetDp(clips, 443f, 44f))
+        assertEquals(500L, TimelineLayout.trimDeltaMs(clips[0], 22f, 44f))
+    }
+
     @Test fun historyIgnoresDuplicateAndCaps() {
         val h = History<Int>(0, cap = 3)
         h.push(0); assertNull(h.undo())
