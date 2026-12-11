@@ -25,7 +25,7 @@ import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbAdjustment
-import androidx.media3.effect.StaticOverlaySettings
+
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -80,7 +80,7 @@ class FadeOverlay(private val clipMs: Long, private val fadeIn: Boolean, private
         if (firstUs == Long.MIN_VALUE || presentationTimeUs < firstUs) firstUs = presentationTimeUs
         val localMs = (presentationTimeUs - firstUs) / 1000
         val alpha = Timeline.fadeAlpha(localMs, clipMs, fadeIn, fadeOut)
-        return StaticOverlaySettings.Builder().setAlphaScale(alpha).build()
+        return OverlaySettings.Builder().setAlphaScale(alpha).build()
     }
 }
 
@@ -97,7 +97,7 @@ class SubtitleOverlay(private val windows: List<Triple<Long, Long, Bitmap>>) : B
     }
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
-        StaticOverlaySettings.Builder().build()
+        OverlaySettings.Builder().build()
 }
 
 @UnstableApi
