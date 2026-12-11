@@ -50,6 +50,7 @@ private fun durationMs(ctx: android.content.Context, uri: Uri): Long = try {
     r.release(); d
 } catch (e: Exception) { 0 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen() {
     val ctx = LocalContext.current
