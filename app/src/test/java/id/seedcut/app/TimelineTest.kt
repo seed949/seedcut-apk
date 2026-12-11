@@ -125,6 +125,37 @@ class TimelineTest {
         assertNull(h.redo())
         assertEquals(listOf("a", "b"), h.undo())
     }
+    // --- Redesain UI: geometri timeline ---
+    @Test fun clipWidthProportionalWithClamps() {
+        assertEquals(220f, TimelineLayout.clipWidthDp(10_000), 0.01f)
+        assertEquals(TimelineLayout.MIN_CLIP_DP, TimelineLayout.clipWidthDp(500), 0.01f)
+        assertEquals(TimelineLayout.MAX_CLIP_DP, TimelineLayout.clipWidthDp(120_000), 0.01f)
+    }
+    @Test fun offsetAndMsRoundTrip() {
+        val clips = listOf(clip(10_000, "a"), clip(5_000, "b"))
+        assertEquals(0f, TimelineLayout.offsetDpForMs(clips, 0), 0.01f)
+        // tengah klip pertama = separuh lebarnya
+        assertEquals(110f, TimelineLayout.offsetDpForMs(clips, 5_000), 0.01f)
+        // awal klip kedua = lebar pertama + gap
+        assertEquals(223f, TimelineLayout.offsetDpForMs(clips, 10_000), 0.01f)
+        assertEquals(5_000L, TimelineLayout.msForOffsetDp(clips, 110f))
+        assertEquals(10_000L, TimelineLayout.msForOffsetDp(clips, 223f))
+        assertEquals(15_000L, TimelineLayout.msForOffsetDp(clips, 9_999f))
+        assertEquals(0L, TimelineLayout.msForOffsetDp(emptyList(), 100f))
+    }
+    @Test fun trimDeltaFromDrag() {
+        val c = clip(10_000) // lebar 220dp
+        assertEquals(1_000L, TimelineLayout.trimDeltaMs(c, 22f))
+        assertEquals(-500L, TimelineLayout.trimDeltaMs(c, -11f))
+    }
+    @Test fun rulerTicksEveryFiveSeconds() {
+        val clips = listOf(clip(12_000))
+        val ticks = TimelineLayout.rulerTicks(clips)
+        assertEquals(listOf(0L, 5_000L, 10_000L), ticks.map { it.first })
+        assertTrue(ticks.zipWithNext().all { (a, b) -> b.second > a.second })
+        assertTrue(TimelineLayout.rulerTicks(emptyList()).isEmpty())
+    }
+
     @Test fun historyIgnoresDuplicateAndCaps() {
         val h = History<Int>(0, cap = 3)
         h.push(0); assertNull(h.undo())

@@ -12,3 +12,6 @@ Package `id.seedcut.app`, Android 8.0+.
 Belum ada: caption AI otomatis dan hapus latar (alasan + jalur di DESAIN.md).
 Install: timpa versi lama, jangan uninstall dulu.
 Build: GitHub Actions `.github/workflows/build-native.yml` (unit test + APK debug).
+- 2.2-native: redesain UI ala editor HP — pratinjau besar, timeline visual
+  berthumbnail + handle trim + trek musik/subtitle, toolbar bawah
+  (Edit/Audio/Teks/Filter/Transisi/Tambah), dialog ekspor. Mesin sama.

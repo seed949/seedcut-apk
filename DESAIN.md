@@ -24,3 +24,14 @@ Keputusan lain:
 - Caption AI otomatis TIDAK dibuat di fase ini: SpeechRecognizer Android dirancang untuk mikrofon langsung, bukan file audio klip; ML Kit tidak menyediakan ASR umum; Whisper on-device butuh model besar + jalur native baru. Jalur Fase 3: ekstrak audio klip -> model ASR on-device kecil (mis. whisper.cpp tiny) atau layanan transkripsi, hasilnya masuk daftar subtitle berwaktu yang sudah ada.
 - Hapus latar TIDAK dibuat di fase ini: butuh segmentasi per frame (ML Kit Selfie Segmentation/MediaPipe) yang diintegrasikan sebagai GlEffect Transformer — pekerjaan besar dan rawan lambat di G67. Jalur Fase 3: segmentasi selfie ML Kit per frame + latar warna/gambar, uji performa dulu di HP.
 - Signing: Fase 1 memakai debug key CI yang acak per runner (fingerprint cert ec9c3e01...), jadi APK berikutnya TIDAK bisa menimpa Fase 1 bila Fase 1 sudah terinstall — harus uninstall Fase 1 sekali. Mulai Fase 2 memakai keystore stabil SeedCut (cert 2eb7cc84...) yang disimpan sebagai GitHub Actions secret, salinan lokal di `signing/` (tidak masuk repo publik). Semua versi setelah Fase 2 bisa install menimpa.
+
+## Redesain UI ala CapCut (2.2-native, 12 Des 2026)
+
+Seed: "Jauh bgt tampilannya sama capcut" (screenshot Fase 2: teks hitam di latar gelap, kontrol formulir vertikal, tanpa timeline visual/toolbar).
+
+Design-it-twice:
+1. **Timeline Canvas custom + playhead tetap di tengah** (scroll = scrub) — paling mirip CapCut, tapi gesture scroll/scrub/trim bertabrakan, thumbnail & teks harus digambar manual, risiko bug tanpa HP untuk debug.
+2. **Timeline Compose horizontal-scroll + playhead bergerak (dipilih)** — trek klip berthumbnail (frame MediaMetadataRetriever / decode gambar diperkecil, cache per klip), penggaris waktu ketuk=seek, klip ketuk=pilih+seek, handle trim teal bisa ditarik, trek musik + trek subtitle, auto-scroll saat memutar. Geometri murni di `TimelineLayout` (lebar klip proporsional 22dp/dtk, clamp 64–440dp, offset↔ms, delta drag trim, ticks penggaris) teruji TDD. Kriteria: stabilitas mesin Fase 2 tidak disentuh (Exporter.kt utuh), semua tombol bekerja, kontras tema gelap benar.
+
+Layout: bar atas ramping (✕ tutup proyek, undo/redo, Ekspor teal), pratinjau besar, transport (waktu, play/pause, fullscreen = sembunyikan timeline+panel), timeline visual, panel alat di atas toolbar bawah (Edit/Audio/Teks/Filter/Transisi/Tambah — ikon+label, geser horizontal), ekspor via dialog 720p/1080p/4K + progress. Keadaan kosong: tombol + besar di tengah pratinjau. Rasio kanvas TIDAK ditampilkan: mesin ekspor Presentation per tinggi mengikuti rasio sumber, belum ada kanvas rasio jujur. Stiker tidak dibuat (belum berfungsi = tombol pajangan dilarang).
+Belum terbukti di HP: thumbnail timeline, drag handle trim, auto-scroll playhead, fullscreen.

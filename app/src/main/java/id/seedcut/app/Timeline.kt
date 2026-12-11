@@ -141,3 +141,75 @@ object Timeline {
         return "%d:%02d".format(s / 60, s % 60)
     }
 }
+
+/**
+ * Geometri timeline visual (satuan dp sebagai Float, murni tanpa Android).
+ * Lebar klip proporsional durasi efektif, dibatasi min/max supaya klip
+ * sangat pendek tetap bisa diketuk dan klip panjang tidak mendominasi.
+ */
+object TimelineLayout {
+    const val DP_PER_SECOND = 22f
+    const val MIN_CLIP_DP = 64f
+    const val MAX_CLIP_DP = 440f
+    const val CLIP_GAP_DP = 3f
+
+    fun clipWidthDp(effectiveMs: Long): Float =
+        (effectiveMs / 1000f * DP_PER_SECOND).coerceIn(MIN_CLIP_DP, MAX_CLIP_DP)
+
+    fun widthsDp(clips: List<Clip>): List<Float> = clips.map { clipWidthDp(it.effectiveMs) }
+
+    fun totalWidthDp(clips: List<Clip>): Float {
+        val w = widthsDp(clips)
+        return if (w.isEmpty()) 0f else w.sum() + CLIP_GAP_DP * (w.size - 1)
+    }
+
+    /** Posisi x (dp) untuk waktu global; interpolasi linear di dalam klip. */
+    fun offsetDpForMs(clips: List<Clip>, globalMs: Long): Float {
+        if (clips.isEmpty()) return 0f
+        val offsets = Timeline.startOffsetsMs(clips)
+        var x = 0f
+        for (i in clips.indices) {
+            val w = clipWidthDp(clips[i].effectiveMs)
+            val start = offsets[i]; val end = start + clips[i].effectiveMs
+            if (globalMs <= end || i == clips.lastIndex) {
+                val frac = if (clips[i].effectiveMs <= 0) 0f
+                    else ((globalMs - start).toFloat() / clips[i].effectiveMs).coerceIn(0f, 1f)
+                return x + frac * w
+            }
+            x += w + CLIP_GAP_DP
+        }
+        return x
+    }
+
+    /** Kebalikan offsetDpForMs: waktu global dari posisi x (dp). */
+    fun msForOffsetDp(clips: List<Clip>, xDp: Float): Long {
+        if (clips.isEmpty()) return 0
+        val offsets = Timeline.startOffsetsMs(clips)
+        var x = 0f
+        for (i in clips.indices) {
+            val w = clipWidthDp(clips[i].effectiveMs)
+            if (xDp <= x + w || i == clips.lastIndex) {
+                val frac = ((xDp - x) / w).coerceIn(0f, 1f)
+                return offsets[i] + (frac * clips[i].effectiveMs).toLong()
+            }
+            x += w + CLIP_GAP_DP
+        }
+        return Timeline.totalMs(clips)
+    }
+
+    /** Delta drag handle trim (dp) -> delta ms sumber untuk klip itu. */
+    fun trimDeltaMs(clip: Clip, dragDp: Float): Long {
+        val w = clipWidthDp(clip.effectiveMs)
+        return (dragDp / w * clip.durationMs).toLong()
+    }
+
+    /** Tanda penggaris tiap [stepMs]: pasangan (waktu, x dp). */
+    fun rulerTicks(clips: List<Clip>, stepMs: Long = 5_000): List<Pair<Long, Float>> {
+        val total = Timeline.totalMs(clips)
+        if (total <= 0) return emptyList()
+        val out = mutableListOf<Pair<Long, Float>>()
+        var t = 0L
+        while (t <= total) { out += t to offsetDpForMs(clips, t); t += stepMs }
+        return out
+    }
+}
