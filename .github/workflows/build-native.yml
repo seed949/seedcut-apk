@@ -3,6 +3,8 @@ on:
   push:
     branches: [native]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,3 +29,11 @@ jobs:
         with:
           name: SeedCut-Native
           path: SeedCut-Native.apk
+      - name: Publish APK to repo
+        run: |
+          mkdir -p apk && cp SeedCut-Native.apk apk/SeedCut-Native.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apk/SeedCut-Native.apk
+          git diff --cached --quiet || git commit -m "Publish SeedCut Native APK [skip ci]"
+          git push
