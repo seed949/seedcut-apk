@@ -68,7 +68,7 @@ object Exporter {
         val sequences = mutableListOf(EditedMediaItemSequence(items))
         if (!musicUri.isNullOrBlank()) {
             val music = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(musicUri))).build()
-            sequences += EditedMediaItemSequence.Builder(listOf(music)).setIsLooping(true).build()
+            sequences += EditedMediaItemSequence(listOf(music), true)
         }
         val composition = Composition.Builder(sequences).build()
         val outFile = File(context.cacheDir, "seedcut-export.mp4")
