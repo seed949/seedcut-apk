@@ -1,10 +1,13 @@
 package id.seedcut.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TimelineTest {
-    private fun clip(dur: Long) = Clip("u", "c", false, dur)
+    private fun clip(dur: Long, name: String = "c") = Clip("u-$name", name, false, dur)
+
     @Test fun trimClamps() {
         val c = Timeline.trim(clip(10_000), -5_000, 99_000)
         assertEquals(0, c.trimStartMs); assertEquals(10_000, c.trimEndMs)
@@ -14,12 +17,118 @@ class TimelineTest {
         assertEquals(500, c.durationMs)
     }
     @Test fun moveReorders() {
-        val a = clip(1_000).copy(name = "a"); val b = clip(1_000).copy(name = "b")
+        val a = clip(1_000, "a"); val b = clip(1_000, "b")
         assertEquals(listOf("b", "a"), Timeline.move(listOf(a, b), 0, 1).map { it.name })
         assertEquals(listOf("a", "b"), Timeline.move(listOf(a, b), 0, 5).map { it.name })
     }
     @Test fun totalAndFormat() {
         assertEquals(3_000, Timeline.totalMs(listOf(clip(1_000), clip(2_000))))
         assertEquals("1:05", Timeline.format(65_000))
+    }
+
+    // --- Fase 2 ---
+    @Test fun splitAtPlayhead() {
+        val clips = listOf(clip(10_000, "a"), clip(4_000, "b"))
+        val out = Timeline.split(clips, 0, 4_000)
+        assertEquals(3, out.size)
+        assertEquals(4_000, out[0].durationMs)
+        assertEquals(4_000, out[1].trimStartMs); assertEquals(10_000, out[1].trimEndMs)
+        assertEquals("b", out[2].name)
+    }
+    @Test fun splitRejectsTooCloseToEdges() {
+        val clips = listOf(clip(10_000))
+        assertEquals(1, Timeline.split(clips, 0, 200).size)
+        assertEquals(1, Timeline.split(clips, 0, 9_800).size)
+        assertEquals(1, Timeline.split(clips, 5, 5_000).size)
+    }
+    @Test fun splitKeepsClipSettings() {
+        val c = clip(10_000).copy(speed = 2f, filter = FilterPreset.HANGAT, fadeIn = true)
+        val out = Timeline.split(listOf(c), 0, 5_000)
+        assertTrue(out.all { it.speed == 2f && it.filter == FilterPreset.HANGAT && it.fadeIn })
+    }
+    @Test fun duplicateInsertsCopyAfter() {
+        val out = Timeline.duplicate(listOf(clip(1_000, "a"), clip(1_000, "b")), 0)
+        assertEquals(listOf("a", "a", "b"), out.map { it.name })
+        assertEquals(2, Timeline.duplicate(out, 9).size - 1)
+    }
+    @Test fun effectiveDurationUsesSpeed() {
+        assertEquals(5_000, clip(10_000).copy(speed = 2f).effectiveMs)
+        assertEquals(20_000, clip(10_000).copy(speed = 0.5f).effectiveMs)
+        assertEquals(15_000, Timeline.totalMs(listOf(clip(10_000).copy(speed = 2f), clip(10_000))))
+    }
+    @Test fun speedClampedToChoices() {
+        assertEquals(0.5f, Timeline.clampSpeed(0.1f))
+        assertEquals(2f, Timeline.clampSpeed(9f))
+        assertEquals(1.5f, Timeline.clampSpeed(1.5f))
+    }
+    @Test fun globalOffsets() {
+        val clips = listOf(clip(10_000).copy(speed = 2f), clip(3_000), clip(2_000))
+        assertEquals(listOf(0L, 5_000L, 8_000L), Timeline.startOffsetsMs(clips))
+    }
+    @Test fun filterMapping() {
+        val bw = FilterPreset.HITAM_PUTIH.params
+        assertEquals(-100f, bw.saturation)
+        val warm = FilterPreset.HANGAT.params
+        assertTrue(warm.red > 1f && warm.blue < 1f)
+        val cool = FilterPreset.DINGIN.params
+        assertTrue(cool.blue > 1f && cool.red < 1f)
+        val normal = FilterPreset.NORMAL.params
+        assertEquals(1f, normal.red); assertEquals(0f, normal.saturation)
+        assertTrue(FilterPreset.CERAH.params.lightness > 0f)
+        assertTrue(FilterPreset.VIVID.params.saturation > 0f)
+        assertTrue(FilterPreset.KONTRAS.params.contrast > 0f)
+    }
+    @Test fun fadeAlpha() {
+        // fade-in 500ms: awal hitam penuh, tengah setengah, lewat jendela bening
+        assertEquals(1f, Timeline.fadeAlpha(0, 10_000, fadeIn = true, fadeOut = false), 0.001f)
+        assertEquals(0.5f, Timeline.fadeAlpha(250, 10_000, fadeIn = true, fadeOut = false), 0.001f)
+        assertEquals(0f, Timeline.fadeAlpha(600, 10_000, fadeIn = true, fadeOut = false), 0.001f)
+        // fade-out
+        assertEquals(1f, Timeline.fadeAlpha(10_000, 10_000, fadeIn = false, fadeOut = true), 0.001f)
+        assertEquals(0f, Timeline.fadeAlpha(9_000, 10_000, fadeIn = false, fadeOut = true), 0.001f)
+        // tanpa fade
+        assertEquals(0f, Timeline.fadeAlpha(0, 10_000, fadeIn = false, fadeOut = false), 0.001f)
+        // klip pendek: alpha tidak keluar 0..1
+        val a = Timeline.fadeAlpha(300, 600, fadeIn = true, fadeOut = true)
+        assertTrue(a in 0f..1f)
+    }
+    @Test fun subtitleTiming() {
+        val subs = listOf(
+            Subtitle(1, "halo", 1_000, 3_000),
+            Subtitle(2, "dunia", 3_000, 5_000)
+        )
+        assertEquals("halo", Timeline.subtitleAt(subs, 1_500)?.text)
+        assertEquals("dunia", Timeline.subtitleAt(subs, 3_000)?.text)
+        assertNull(Timeline.subtitleAt(subs, 500))
+        assertNull(Timeline.subtitleAt(subs, 5_000))
+    }
+    @Test fun subtitleLocalWindowForClip() {
+        // klip global 4000..9000, subtitle global 3000..6000 -> lokal 0..2000
+        val local = Timeline.subtitleLocal(Subtitle(1, "x", 3_000, 6_000), clipStartMs = 4_000, clipEndMs = 9_000)
+        assertEquals(0L, local?.first); assertEquals(2_000L, local?.second)
+        assertNull(Timeline.subtitleLocal(Subtitle(1, "x", 0, 1_000), 4_000, 9_000))
+    }
+    @Test fun volumeClamp() {
+        assertEquals(0f, Timeline.clampVolume(-1f))
+        assertEquals(1.5f, Timeline.clampVolume(9f))
+        assertEquals(0.5f, Timeline.clampVolume(0.5f))
+    }
+    @Test fun historyUndoRedo() {
+        val h = History<List<String>>(listOf("a"))
+        h.push(listOf("a", "b")); h.push(listOf("a", "b", "c"))
+        assertEquals(listOf("a", "b"), h.undo())
+        assertEquals(listOf("a"), h.undo())
+        assertNull(h.undo())
+        assertEquals(listOf("a", "b"), h.redo())
+        // push baru membuang cabang redo
+        h.push(listOf("x"))
+        assertNull(h.redo())
+        assertEquals(listOf("a", "b"), h.undo())
+    }
+    @Test fun historyIgnoresDuplicateAndCaps() {
+        val h = History<Int>(0, cap = 3)
+        h.push(0); assertNull(h.undo())
+        h.push(1); h.push(2); h.push(3); h.push(4)
+        assertEquals(3, h.undo()); assertEquals(2, h.undo()); assertNull(h.undo())
     }
 }

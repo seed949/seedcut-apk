@@ -1,0 +1,14 @@
+# SeedCut Native
+
+Editor video native Android (Kotlin + Compose + Media3), bukan WebView.
+Package `id.seedcut.app`, Android 8.0+.
+
+- Fase 1 (2.0-native): impor video/foto, timeline trim/geser/hapus, preview,
+  teks overlay, musik latar, ekspor 720p/1080p ke Download.
+- Fase 2 (2.1-native): potong di playhead, duplikat, kecepatan 0.5–2x,
+  filter warna per klip, fade masuk/keluar, undo/redo, subtitle berwaktu,
+  volume klip & musik, ekspor 4K (tergantung encoder HP).
+
+Belum ada: caption AI otomatis dan hapus latar (alasan + jalur di DESAIN.md).
+Install: timpa versi lama, jangan uninstall dulu.
+Build: GitHub Actions `.github/workflows/build-native.yml` (unit test + APK debug).

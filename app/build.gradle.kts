@@ -10,8 +10,8 @@ android {
         applicationId = "id.seedcut.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0-native"
+        versionCode = 3
+        versionName = "2.1-native"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

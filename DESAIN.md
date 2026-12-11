@@ -7,3 +7,19 @@ Seed menolak WebView. Dua alternatif:
 Arsitektur: `Timeline.kt` logika murni (trim/move/durasi, teruji TDD), `MainActivity.kt` UI Compose + pratinjau, `Exporter.kt` komposisi Media3 (klip berurutan + overlay teks bitmap + musik latar + Presentation 720/1080p) ke folder Download via MediaStore.
 
 Batas Fase 1: tanpa efek/transisi kompleks, caption AI, hapus latar — fase berikutnya.
+
+## Fase 2 (12 Des 2026)
+
+Design-it-twice:
+1. **CompositionPlayer untuk preview** — preview persis komposisi ekspor (efek per klip, speed, overlay). Ditolak untuk fase ini: API eksperimental di Media3 1.4.1, risiko preview macet/blank di HP Seed dan sulit di-debug tanpa HP; kegagalan preview = fitur Fase 1 ikut rusak.
+2. **ExoPlayer + setVideoEffects + polling posisi (dipilih)** — filter klip aktif diterapkan sebagai video effect ExoPlayer (objek Effect yang sama seperti ekspor), speed via playback speed per klip, subtitle/fade digambar Compose dari posisi playhead global. Ekspor tetap Transformer dengan efek per klip yang sebenarnya. Kriteria: stabilitas Fase 1 terjaga, preview cukup jujur, ekspor yang menentukan hasil akhir.
+
+Keputusan lain:
+- Transisi = fade ke/dari hitam per klip (overlay hitam alpha berubah di awal/akhir klip), BUKAN dissolve overlap. Overlap composition Media3 tidak stabil untuk diandalkan di fase ini; fade ini benar-benar terbakar di ekspor dan terlihat di preview.
+- Kecepatan ekspor: `Effects.createExperimentalSpeedChangingEffect` (pasangan audio+video sinkron) untuk klip video; foto cukup durasinya dibagi speed.
+- Volume: AudioProcessor gain PCM16 buatan sendiri (klip + musik latar terpisah). Format bukan PCM16 diteruskan apa adanya.
+- Subtitle berwaktu: daftar global (mulai–selesai di timeline efektif), di ekspor dipotong per klip dan digambar BitmapOverlay dinamis; di preview digambar Compose.
+- Undo/redo: snapshot state (klip+subtitle) di History murni, maks 50, debounce untuk slider.
+- Ekspor 4K: Presentation 2160p sebagai pilihan; encoder HP bisa menolak — pesan gagal menyarankan 1080p. Belum terbukti di HP.
+- Caption AI otomatis TIDAK dibuat di fase ini: SpeechRecognizer Android dirancang untuk mikrofon langsung, bukan file audio klip; ML Kit tidak menyediakan ASR umum; Whisper on-device butuh model besar + jalur native baru. Jalur Fase 3: ekstrak audio klip -> model ASR on-device kecil (mis. whisper.cpp tiny) atau layanan transkripsi, hasilnya masuk daftar subtitle berwaktu yang sudah ada.
+- Hapus latar TIDAK dibuat di fase ini: butuh segmentasi per frame (ML Kit Selfie Segmentation/MediaPipe) yang diintegrasikan sebagai GlEffect Transformer — pekerjaan besar dan rawan lambat di G67. Jalur Fase 3: segmentasi selfie ML Kit per frame + latar warna/gambar, uji performa dulu di HP.
