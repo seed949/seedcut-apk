@@ -129,6 +129,6 @@ class TimelineTest {
         val h = History<Int>(0, cap = 3)
         h.push(0); assertNull(h.undo())
         h.push(1); h.push(2); h.push(3); h.push(4)
-        assertEquals(3, h.undo()); assertEquals(2, h.undo()); assertNull(h.undo())
+        assertEquals(3, h.undo()); assertEquals(2, h.undo()); assertEquals(1, h.undo()); assertNull(h.undo())
     }
 }
