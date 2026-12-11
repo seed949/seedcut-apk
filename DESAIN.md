@@ -35,3 +35,16 @@ Design-it-twice:
 
 Layout: bar atas ramping (✕ tutup proyek, undo/redo, Ekspor teal), pratinjau besar, transport (waktu, play/pause, fullscreen = sembunyikan timeline+panel), timeline visual, panel alat di atas toolbar bawah (Edit/Audio/Teks/Filter/Transisi/Tambah — ikon+label, geser horizontal), ekspor via dialog 720p/1080p/4K + progress. Keadaan kosong: tombol + besar di tengah pratinjau. Rasio kanvas TIDAK ditampilkan: mesin ekspor Presentation per tinggi mengikuti rasio sumber, belum ada kanvas rasio jujur. Stiker tidak dibuat (belum berfungsi = tombol pajangan dilarang).
 Belum terbukti di HP: thumbnail timeline, drag handle trim, auto-scroll playhead, fullscreen.
+
+### Pemetaan replica -> native (skill cloning dipakai eksplisit)
+Sumber: `~/workspace/replica-capcut/replica/` (recon 21 layar/15 alur, design/tokens.json+components.md 28 komponen, features.csv) + skill replica-design & replica-diff. Seed mempertanyakan gunanya skill itu 12 Des — bagian ini buktinya di kerjaan nyata.
+
+Dipindahkan ke native 2.2:
+- **Token editor terukur** (tokens.json): bg #0a0a0a, surface #1a1a1a, surface-2 #232323, text #f5f5f5, text-muted #a3a3a3, accent-text #7fb3e0, success #4ade80 (blok audio), warning #fbbf24 (blok teks). Kontras diverifikasi ulang: contrast.py = 29 pasangan, 0 gagal AA. Aksen = placeholder netral replica #2b6cb0, BUKAN teal khas CapCut (aturan replica-design: warna merek tidak diambil).
+- **S03 Editor mobile** (recon): pratinjau atas, toolbar bawah ikon+label, timeline bawah, Export kanan atas, undo/redo — persis struktur layar native.
+- **S04–S13 panel alat -> bottom sheet** (components #4): header 48dp judul tengah + tombol ✓ kanan untuk menutup panel; isi per alat (Edit/Audio/Teks/Filter/Transisi/Tambah).
+- **Timeline/BlokKlip/Playhead/HandleTrim** (#8–11): ruler tanda waktu, track video 48dp (token layout mobile) berthumbnail+label durasi, outline putih 2dp saat terpilih, handle trim putih di ujung klip, playhead garis putih 2dp + handle ▼ di ruler, trek audio hijau + trek teks kuning.
+- **IkonTransisi** (#12): ikon ⇄ 24dp di sambungan antar klip, penuh bila ada fade, ketuk membuka panel Transisi.
+- **GridOpsi** (#6) untuk filter: sel 72dp, terpilih border aksen 2dp + ✓. **StripChip** (#7) kecepatan/posisi teks. **TombolExport** (#15) + dialog S15 (720p/1080p/4K + progress #16). **EmptyState** (#27) tombol + besar. **ModalKonfirmasi** (#23) tutup proyek. Radius sm6/md10/pill, skala teks 12/14/16, spasi kelipatan 4 (token).
+
+Belum dipindahkan (jujur, dari features.csv/recon): daftar proyek tersimpan + auto-save, rasio kanvas, zoom timeline, drag susun ulang klip (sementara tombol geser), stiker, efek (bukan filter), animasi In/Out/Combo, cutout/hapus latar, auto caption, keyframe, reverse/freeze/crop, pisah audio, voiceover, template, panel Adjust slider, transisi dissolve + durasi + apply-to-all, ekspor frame-rate/format. Alasan sama seperti Fase 2/3: mesin native belum mendukungnya secara jujur; tombol pajangan dilarang. Skor paritas replica-diff tidak dihitung ulang untuk native karena features.csv kolom clone masih milik web M6 — jangan klaim angka.
