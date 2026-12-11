@@ -210,3 +210,44 @@ class EditorLayoutTest {
         assertEquals(0f, h.toolbar, 0.01f)
     }
 }
+
+class GaplessPreviewTest {
+    private fun clip(dur: Long, name: String = "c") = Clip("u-$name", name, false, dur)
+
+    @Test fun locateInsideAndAtBoundary() {
+        val clips = listOf(clip(10_000, "a"), clip(4_000, "b"))
+        assertEquals(0 to 0L, Timeline.locate(clips, 0))
+        assertEquals(0 to 9_999L, Timeline.locate(clips, 9_999))
+        // Tepat di sambungan = awal klip berikutnya, bukan akhir klip lama.
+        assertEquals(1 to 0L, Timeline.locate(clips, 10_000))
+        assertEquals(1 to 4_000L, Timeline.locate(clips, 99_000))
+        assertEquals(0 to 0L, Timeline.locate(emptyList(), 5_000))
+    }
+    @Test fun locateUsesSpeedAndTrim() {
+        val a = clip(10_000, "a").copy(speed = 2f) // efektif 5 dtk
+        val b = clip(10_000, "b").copy(trimStartMs = 2_000, trimEndMs = 8_000)
+        val clips = listOf(a, b)
+        assertEquals(0 to 6_000L, Timeline.locate(clips, 3_000))
+        assertEquals(1 to 1_000L, Timeline.locate(clips, 6_000))
+    }
+    @Test fun playlistKeyIgnoresPreviewSettings() {
+        val a = clip(10_000, "a")
+        val edited = a.copy(filter = FilterPreset.HANGAT, speed = 2f, volume = 0.5f, fadeIn = true)
+        assertEquals(Timeline.playlistKey(listOf(a)), Timeline.playlistKey(listOf(edited)))
+        val trimmed = a.copy(trimEndMs = 8_000)
+        assertTrue(Timeline.playlistKey(listOf(a)) != Timeline.playlistKey(listOf(trimmed)))
+    }
+    @Test fun settingsNotReappliedWhenUnchangedAtBoundary() {
+        val applied = AppliedPreviewSettings()
+        val next = clip(5_000, "b") // Normal, 1x, volume 1 — sama dengan sebelumnya
+        assertTrue(!applied.needsFilter(next))
+        assertTrue(!applied.needsSpeed(next))
+        assertTrue(!applied.needsVolume(next))
+        val filtered = next.copy(filter = FilterPreset.HITAM_PUTIH, speed = 1.5f, volume = 0.5f)
+        assertTrue(applied.needsFilter(filtered))
+        assertTrue(applied.needsSpeed(filtered))
+        assertTrue(applied.needsVolume(filtered))
+        val after = applied.afterApplying(filtered)
+        assertTrue(!after.needsFilter(filtered) && !after.needsSpeed(filtered))
+    }
+}

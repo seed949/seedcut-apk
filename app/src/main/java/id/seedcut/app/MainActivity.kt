@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -192,16 +194,60 @@ fun EditorScreen() {
         historyTick++
     }
 
-    val player = remember { ExoPlayer.Builder(ctx).build() }
+    // Buffer besar: klip berikutnya di playlist di-preload jauh sebelum batas
+    // klip, jadi sambungan tidak menunggu baca file/decode dari nol.
+    val player = remember {
+        ExoPlayer.Builder(ctx)
+            .setLoadControl(DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 60_000, 1_500, 3_000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build())
+            .build()
+    }
     DisposableEffect(Unit) { onDispose { player.release() } }
+    val clipsLatest = rememberUpdatedState(clips)
+    val playheadLatest = rememberUpdatedState(playheadMs)
 
-    LaunchedEffect(clips) {
-        delay(350)
-        if (clips.isNotEmpty()) {
-            val idx = player.currentMediaItemIndex.coerceIn(0, clips.lastIndex)
-            val pos = player.currentPosition.coerceAtLeast(0)
+    // Setelan per klip dipasang HANYA bila berubah (lihat AppliedPreviewSettings):
+    // di sambungan klip yang sama-sama Normal/1x tidak ada yang disentuh,
+    // jadi tidak ada rebuild rantai efek yang bikin macet sebentar.
+    val applied = remember { mutableStateOf(AppliedPreviewSettings()) }
+    fun applyClipSettings(clip: Clip) {
+        val cur = applied.value
+        if (cur.needsFilter(clip)) {
+            try { player.setVideoEffects(Exporter.filterEffects(clip.filter)) } catch (e: Exception) { }
+        }
+        if (cur.needsSpeed(clip)) player.setPlaybackSpeed(clip.speed)
+        if (cur.needsVolume(clip)) player.volume = clip.volume.coerceIn(0f, 1f)
+        applied.value = cur.afterApplying(clip)
+    }
+
+    // Batas klip ditangani seketika oleh listener, bukan polling 150ms yang
+    // terlambat memasang filter/kecepatan klip baru.
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val list = clipsLatest.value
+                if (list.isEmpty()) return
+                val idx = player.currentMediaItemIndex.coerceIn(0, list.lastIndex)
+                playingIndex = idx
+                applyClipSettings(list[idx])
+            }
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
+    // Playlist dibangun ulang hanya bila struktur klip berubah (tambah/hapus/
+    // urutan/trim/split). Edit filter/kecepatan/volume/fade TIDAK prepare ulang.
+    val playlistKey = Timeline.playlistKey(clips)
+    LaunchedEffect(playlistKey) {
+        val list = clipsLatest.value
+        if (list.isNotEmpty()) {
             val wasPlaying = player.isPlaying
-            player.setMediaItems(clips.map { clip ->
+            val (idx, local) = Timeline.locate(list, playheadLatest.value)
+            player.setMediaItems(list.map { clip ->
                 MediaItem.Builder().setUri(Uri.parse(clip.uri))
                     .setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
@@ -210,7 +256,8 @@ fun EditorScreen() {
                     ).apply { if (clip.isImage) setImageDurationMs(clip.effectiveMs) }.build()
             })
             player.prepare()
-            player.seekTo(idx, pos.coerceAtMost(clips[idx].durationMs))
+            player.seekTo(idx, local)
+            applyClipSettings(list[idx])
             if (wasPlaying) player.play()
         }
     }
@@ -228,25 +275,21 @@ fun EditorScreen() {
         }
     }
 
+    // Edit filter/kecepatan/volume klip yang sedang tampil langsung terasa;
+    // applyClipSettings sendiri yang menjaga tidak ada pasang-ulang sia-sia.
     LaunchedEffect(playingIndex, clips) {
         val clip = clips.getOrNull(playingIndex) ?: return@LaunchedEffect
-        try { player.setVideoEffects(Exporter.filterEffects(clip.filter)) } catch (e: Exception) { }
-        player.setPlaybackSpeed(clip.speed)
+        applyClipSettings(clip)
     }
 
     // Playhead TETAP DI TENGAH layar (CapCut): scroll timeline = posisi waktu.
     // Padding konten = setengah lebar viewport, jadi scrollPx == offset waktu.
     fun seekGlobal(ms: Long, select: Boolean = false) {
         if (clips.isEmpty()) return
-        val offsets = Timeline.startOffsetsMs(clips)
-        var idx = clips.lastIndex
-        for (i in clips.indices) {
-            if (ms < offsets[i] + clips[i].effectiveMs) { idx = i; break }
-        }
-        val local = ((ms - offsets[idx]) * clips[idx].speed).toLong()
+        val (idx, local) = Timeline.locate(clips, ms)
         if (select) { selected = idx; clipTool = ""; panelOpen = false }
         playheadMs = ms.coerceIn(0, Timeline.totalMs(clips))
-        player.seekTo(idx, local.coerceIn(0, clips[idx].durationMs))
+        player.seekTo(idx, local)
         if (!scrubbing) scope.launch {
             tlScroll.scrollTo((TimelineLayout.offsetDpForMs(clips, playheadMs, zoom) * density).toInt())
         }
@@ -267,11 +310,8 @@ fun EditorScreen() {
             if (tlScroll.isScrollInProgress && clips.isNotEmpty()) {
                 val ms = TimelineLayout.msForOffsetDp(clips, v / density, zoom)
                 playheadMs = ms
-                val offsets = Timeline.startOffsetsMs(clips)
-                var idx = clips.lastIndex
-                for (i in clips.indices) if (ms < offsets[i] + clips[i].effectiveMs) { idx = i; break }
-                player.seekTo(idx, ((ms - offsets[idx]) * clips[idx].speed).toLong()
-                    .coerceIn(0, clips[idx].durationMs))
+                val (idx, local) = Timeline.locate(clips, ms)
+                player.seekTo(idx, local)
             }
         }
     }
@@ -294,7 +334,6 @@ fun EditorScreen() {
         }
     }
 
-    val clipsLatest = rememberUpdatedState(clips)
     fun updateClip(i: Int, clip: Clip) {
         clips = clipsLatest.value.toMutableList().also { if (i in it.indices) it[i] = clip }
     }

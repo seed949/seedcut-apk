@@ -136,6 +136,28 @@ object Timeline {
         return (s - clipStartMs) to (e - clipStartMs)
     }
 
+    /**
+     * Petakan posisi global timeline -> (indeks klip, posisi lokal sumber ms).
+     * Tepat di batas klip = awal klip berikutnya (kecuali akhir timeline).
+     */
+    fun locate(clips: List<Clip>, globalMs: Long): Pair<Int, Long> {
+        if (clips.isEmpty()) return 0 to 0L
+        val offsets = startOffsetsMs(clips)
+        val ms = globalMs.coerceIn(0, totalMs(clips))
+        for (i in clips.indices) {
+            if (ms < offsets[i] + clips[i].effectiveMs || i == clips.lastIndex) {
+                val local = ((ms - offsets[i]) * clips[i].speed).toLong()
+                return i to local.coerceIn(0, clips[i].durationMs)
+            }
+        }
+        return clips.lastIndex to clips.last().durationMs
+    }
+
+    /** Kunci struktural playlist: berubah hanya bila isi/urutan/trim klip berubah,
+     *  BUKAN saat filter/kecepatan/volume/fade diedit (itu tidak perlu prepare ulang). */
+    fun playlistKey(clips: List<Clip>): String =
+        clips.joinToString("|") { "${it.uri}#${it.trimStartMs}-${it.trimEndMs}#${it.isImage}#${if (it.isImage) it.effectiveMs else 0}" }
+
     fun format(ms: Long): String {
         val s = ms / 1000
         return "%d:%02d".format(s / 60, s % 60)
@@ -267,4 +289,23 @@ object EditorLayout {
         }
         return EditorHeights(TOP_DP, preview.coerceAtLeast(0f), CONTROL_DP, middle, TOOLBAR_DP)
     }
+}
+
+/**
+ * Setelan pratinjau yang sedang terpasang di player. Di batas klip, setelan
+ * hanya dipasang ulang bila benar-benar berubah: setVideoEffects() membangun
+ * ulang rantai efek video dan setPlaybackSpeed() mengubah clock — memasangnya
+ * di SETIAP sambungan klip (perilaku 2.3) bikin macet sebentar walau klip
+ * berikutnya sama-sama Normal/1x.
+ */
+data class AppliedPreviewSettings(
+    val filter: FilterPreset = FilterPreset.NORMAL,
+    val speed: Float = 1f,
+    val volume: Float = 1f
+) {
+    fun needsFilter(clip: Clip): Boolean = clip.filter != filter
+    fun needsSpeed(clip: Clip): Boolean = clip.speed != speed
+    fun needsVolume(clip: Clip): Boolean = clip.volume.coerceIn(0f, 1f) != volume
+    fun afterApplying(clip: Clip): AppliedPreviewSettings = AppliedPreviewSettings(
+        clip.filter, clip.speed, clip.volume.coerceIn(0f, 1f))
 }
