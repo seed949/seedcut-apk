@@ -13,7 +13,26 @@ android {
         versionCode = 3
         versionName = "2.1-native"
     }
-    buildTypes { release { isMinifyEnabled = false } }
+    signingConfigs {
+        create("seedcut") {
+            val ksPath = System.getenv("SEEDCUT_KEYSTORE_PATH")
+            if (ksPath != null) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("SEEDCUT_KEYSTORE_PASSWORD")
+                keyAlias = "seedcut"
+                keyPassword = System.getenv("SEEDCUT_KEYSTORE_PASSWORD")
+                storeType = "PKCS12"
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (System.getenv("SEEDCUT_KEYSTORE_PATH") != null) {
+                signingConfig = signingConfigs.getByName("seedcut")
+            }
+        }
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
