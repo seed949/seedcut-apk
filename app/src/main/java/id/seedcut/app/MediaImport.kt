@@ -79,7 +79,7 @@ object MediaImportLogic {
     }
 
     fun safeFileName(name: String): String {
-        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]+"), "_")
             .trim('_', '.')
         return safe.ifEmpty { "klip" }
     }
