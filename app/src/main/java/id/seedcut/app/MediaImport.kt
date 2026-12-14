@@ -86,9 +86,9 @@ object MediaImportLogic {
 }
 
 /** Hasil impor satu file: klip siap timeline, atau pesan gagal untuk Seed. */
-sealed interface ImportResult {
-    data class Ok(val clip: Clip) : ImportResult
-    data class Failed(val message: String) : ImportResult
+sealed class ImportResult {
+    data class Ok(val clip: Clip) : ImportResult()
+    data class Failed(val message: String) : ImportResult()
 }
 
 object MediaImporter {
@@ -197,7 +197,7 @@ object MediaImporter {
         } catch (e: Exception) { 0 }
     }
 
-    private inline fun extractorDurationMs(setup: (MediaExtractor) -> Unit): Long {
+    private fun extractorDurationMs(setup: (MediaExtractor) -> Unit): Long {
         val ex = MediaExtractor()
         try {
             setup(ex)
