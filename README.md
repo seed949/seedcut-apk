@@ -25,3 +25,8 @@ Build: GitHub Actions `.github/workflows/build-native.yml` (unit test + APK debu
   salah di 2.5; sekarang semua di main thread, kegagalan jadi pesan,
   gagal resolusi tinggi dicoba ulang 720P) dan proyek tersimpan
   otomatis, dibuka lagi setelah aplikasi ditutup.
+- 2.7-native: subtitle karaoke kata-per-kata — tempel naskah di panel
+  Teks, ketuk "Buat subtitle karaoke", waktu tiap kata dibagi otomatis
+  dari playhead sampai akhir video, kata aktif kuning di pratinjau dan
+  ekspor (outline hitam, font menyusut sendiri). Subtitle manual lama
+  tetap bisa; proyek lama tetap terbaca.

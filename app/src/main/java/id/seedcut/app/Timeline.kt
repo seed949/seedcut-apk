@@ -35,8 +35,79 @@ data class Clip(
     val effectiveMs: Long get() = (durationMs / speed.coerceAtLeast(0.1f)).toLong().coerceAtLeast(1)
 }
 
-/** Teks berwaktu di timeline efektif (setelah kecepatan klip). */
-data class Subtitle(val id: Long, val text: String, val startMs: Long, val endMs: Long)
+/** Teks berwaktu di timeline efektif (setelah kecepatan klip).
+ *  [highlightWord] = indeks kata aktif (kuning) di dalam [text] untuk
+ *  subtitle karaoke; -1 = subtitle biasa, semua kata putih. */
+data class Subtitle(
+    val id: Long, val text: String, val startMs: Long, val endMs: Long,
+    val highlightWord: Int = -1
+)
+
+/**
+ * Subtitle karaoke kata-per-kata dari naskah tempel (gaya Seed: frasa
+ * tampil utuh di bawah, kata yang sedang dibaca kuning). Murni, teruji.
+ * Waktu dibagi sebanding panjang kata dari [startMs] sampai [endMs] —
+ * perkiraan dari naskah, bukan dengar suara; titik mulai mengikuti
+ * playhead supaya Seed bisa menyelaraskan dengan awal narasi.
+ */
+object Karaoke {
+    const val MAX_WORDS_PER_PHRASE = 4
+
+    fun build(script: String, startMs: Long, endMs: Long, firstId: Long): List<Subtitle> {
+        val words = script.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty() || endMs <= startMs) return emptyList()
+        val span = endMs - startMs
+        if (span < words.size) {
+            // Terlalu sempit untuk kata-per-kata: satu subtitle utuh saja.
+            return listOf(Subtitle(firstId, words.joinToString(" "), startMs, endMs))
+        }
+        // Bobot waktu per kata: panjang kata + jeda setelah tanda baca.
+        val weights = words.map { w ->
+            var weight = w.length.coerceAtLeast(2)
+            when (w.last()) {
+                '.', '!', '?' -> weight += 4
+                ',', ';', ':' -> weight += 2
+            }
+            weight
+        }
+        val totalWeight = weights.sum().toLong()
+        val bounds = LongArray(words.size + 1)
+        var cum = 0L
+        for (i in words.indices) {
+            bounds[i] = startMs + span * cum / totalWeight
+            cum += weights[i]
+        }
+        bounds[words.size] = endMs
+        // Jamin tiap kata punya durasi > 0, batas tetap naik, dan kata
+        // terakhir tetap berakhir persis di endMs.
+        for (i in 1 until words.size) {
+            val latest = endMs - (words.size - i)
+            bounds[i] = bounds[i].coerceIn(bounds[i - 1] + 1, latest)
+        }
+
+        // Frasa maks 4 kata; akhir kalimat memutus frasa lebih awal.
+        val phrases = mutableListOf<IntRange>()
+        var phraseStart = 0
+        for (i in words.indices) {
+            val full = i - phraseStart + 1 >= MAX_WORDS_PER_PHRASE
+            val sentenceEnd = words[i].last() in ".!?" && i > phraseStart
+            if (full || sentenceEnd || i == words.lastIndex) {
+                phrases += phraseStart..i
+                phraseStart = i + 1
+            }
+        }
+        val out = mutableListOf<Subtitle>()
+        var id = firstId
+        for (range in phrases) {
+            val phraseText = words.subList(range.first, range.last + 1).joinToString(" ")
+            for (i in range) {
+                out += Subtitle(id++, phraseText, bounds[i], bounds[i + 1],
+                    highlightWord = i - range.first)
+            }
+        }
+        return out
+    }
+}
 
 /** Riwayat snapshot untuk undo/redo. Murni, tanpa Android. */
 class History<T>(initial: T, private val cap: Int = 50) {

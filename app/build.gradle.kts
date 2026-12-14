@@ -10,8 +10,8 @@ android {
         applicationId = "id.seedcut.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.6-native"
+        versionCode = 9
+        versionName = "2.7-native"
     }
     signingConfigs {
         create("seedcut") {

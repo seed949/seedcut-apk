@@ -55,7 +55,7 @@ object ProjectCodec {
             ).joinToString("|"))
         }
         p.subtitles.forEach { s ->
-            appendLine("sub=${s.id}|${enc(s.text)}|${s.startMs}|${s.endMs}")
+            appendLine("sub=${s.id}|${enc(s.text)}|${s.startMs}|${s.endMs}|${s.highlightWord}")
         }
     }
 
@@ -115,11 +115,13 @@ object ProjectCodec {
 
     private fun decodeSubtitle(value: String): Subtitle? {
         val f = value.split("|")
-        if (f.size != 4) return null
+        // 4 field = format lama (sebelum karaoke 2.7), tetap terbaca.
+        if (f.size != 4 && f.size != 5) return null
         val start = f[2].toLong().coerceAtLeast(0)
         val end = f[3].toLong()
         if (end <= start) return null
-        return Subtitle(f[0].toLong(), dec(f[1]), start, end)
+        val highlight = if (f.size == 5) f[4].toInt().coerceAtLeast(-1) else -1
+        return Subtitle(f[0].toLong(), dec(f[1]), start, end, highlight)
     }
 
     private fun enc(s: String): String = buildString {

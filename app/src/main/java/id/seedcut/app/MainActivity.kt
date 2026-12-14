@@ -41,7 +41,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -541,8 +544,19 @@ fun EditorScreen() {
                         color = Accent)
                 }
                 if (activeSubtitle != null) {
-                    Text(activeSubtitle.text, color = Color.White, fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
+                    // Karaoke: kata aktif kuning, sisanya putih (sama
+                    // seperti hasil ekspor, lihat Exporter.subtitleBitmap).
+                    val words = activeSubtitle.text.split(" ")
+                    val annotated = buildAnnotatedString {
+                        words.forEachIndexed { i, w ->
+                            if (i > 0) append(" ")
+                            withStyle(SpanStyle(
+                                color = if (i == activeSubtitle.highlightWord)
+                                    Color.Yellow else Color.White)) { append(w) }
+                        }
+                    }
+                    Text(annotated, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp)
                             .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 8.dp, vertical = 2.dp))
                 }
@@ -928,7 +942,9 @@ fun EditorScreen() {
                     Tool.TEKS -> {
                         PanelTitle("Teks subtitle")
                         OutlinedTextField(subtitleText, { subtitleText = it },
-                            label = { Text("Teks subtitle") }, modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Teks subtitle / naskah karaoke") },
+                            minLines = 3, maxLines = 6,
+                            modifier = Modifier.fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = TextMain, unfocusedTextColor = TextMain,
                                 focusedLabelColor = AccentText, unfocusedLabelColor = TextDim,
@@ -943,12 +959,50 @@ fun EditorScreen() {
                                 status = "Subtitle ditambah di ${Timeline.format(start)} (2 detik)."
                             } else status = "Isi teks subtitle dan tambah klip dulu."
                         }
-                        subtitles.forEach { sub ->
+                        Spacer(Modifier.height(6.dp))
+                        ActionBtn("✨ Buat subtitle karaoke dari naskah") {
+                            when {
+                                clips.isEmpty() ->
+                                    status = "Tambah klip dulu, baru buat subtitle karaoke."
+                                subtitleText.isBlank() ->
+                                    status = "Tempel naskah narasinya dulu di kotak teks."
+                                else -> {
+                                    // Dari playhead sampai akhir timeline;
+                                    // playhead terlalu dekat akhir = dari awal.
+                                    var start = playheadMs
+                                    if (totalMs - start < 2_000) start = 0
+                                    val built = Karaoke.build(subtitleText, start,
+                                        totalMs, System.currentTimeMillis())
+                                    if (built.isEmpty()) {
+                                        status = "Naskahnya kosong atau timeline terlalu pendek."
+                                    } else {
+                                        subtitles = (subtitles.filter { it.endMs <= start } +
+                                            built).sortedBy { it.startMs }
+                                        status = "Subtitle karaoke jadi: ${built.size} kata, " +
+                                            "${Timeline.format(start)}–${Timeline.format(totalMs)}. " +
+                                            "Kata yang sedang dibaca kuning."
+                                    }
+                                }
+                            }
+                        }
+                        Hint("Tempel naskah narasi utuh, geser playhead ke awal suara, " +
+                            "lalu ketuk tombol karaoke. Waktu tiap kata dibagi otomatis " +
+                            "sampai akhir video.")
+                        // Daftar menampilkan awal frasa saja, bukan tiap
+                        // kata karaoke; Hapus menghapus satu frasa utuh.
+                        subtitles.filter { it.highlightWord <= 0 }.forEach { sub ->
                             Row(Modifier.fillMaxWidth().clickable { seekGlobal(sub.startMs) }
                                 .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("${Timeline.format(sub.startMs)}–${Timeline.format(sub.endMs)}  ${sub.text}",
+                                Text("${Timeline.format(sub.startMs)}  ${sub.text}" +
+                                    if (sub.highlightWord == 0) " 🎤" else "",
                                     color = TextMain, modifier = Modifier.weight(1f), maxLines = 2)
-                                ActionBtn("Hapus") { subtitles = subtitles.filter { it.id != sub.id } }
+                                ActionBtn("Hapus") {
+                                    subtitles = if (sub.highlightWord == 0) {
+                                        val wordCount = sub.text.split(" ").size
+                                        val phraseIds = (sub.id until sub.id + wordCount).toSet()
+                                        subtitles.filter { it.id !in phraseIds }
+                                    } else subtitles.filter { it.id != sub.id }
+                                }
                             }
                         }
                     }

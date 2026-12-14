@@ -122,6 +122,71 @@ object Exporter {
         return bmp
     }
 
+    /**
+     * Bitmap subtitle karaoke: frasa utuh di bawah, kata aktif kuning,
+     * sisanya putih, outline hitam tebal (gaya subtitle Seed, terbaca
+     * tanpa suara). Font menyusut sendiri dan frasa dibungkus maks
+     * 2 baris supaya tidak pernah keluar layar. highlightWord -1 =
+     * subtitle biasa, semua putih.
+     */
+    fun subtitleBitmap(text: String, highlightWord: Int,
+                       width: Int = 720, height: Int = 1280): Bitmap {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val words = text.split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty()) return bmp
+        val maxWidth = width - 48f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.LEFT
+        }
+        // Kecilkan font sampai frasa muat maks 2 baris.
+        var textSize = 26f * 2.2f
+        var lines: List<List<Int>> = emptyList()
+        while (textSize >= 24f) {
+            paint.textSize = textSize
+            val space = paint.measureText(" ")
+            lines = mutableListOf<MutableList<Int>>().apply {
+                var line = mutableListOf<Int>()
+                var lineWidth = 0f
+                words.forEachIndexed { i, w ->
+                    val ww = paint.measureText(w)
+                    val add = if (line.isEmpty()) ww else space + ww
+                    if (line.isNotEmpty() && lineWidth + add > maxWidth) {
+                        add(line); line = mutableListOf(); lineWidth = 0f
+                    }
+                    line += i
+                    lineWidth += if (line.size == 1) ww else space + ww
+                }
+                if (line.isNotEmpty()) add(line)
+            }
+            if (lines.size <= 2) break
+            textSize -= 4f
+        }
+        paint.textSize = textSize
+        val space = paint.measureText(" ")
+        val lineHeight = textSize * 1.25f
+        var y = height * 0.88f - (lines.size - 1) * lineHeight
+        for (line in lines) {
+            val lineWidth = line.sumOf { paint.measureText(words[it]).toDouble() }.toFloat() +
+                space * (line.size - 1)
+            var x = (width - lineWidth) / 2f
+            for (i in line) {
+                // Outline hitam dulu, isi warna di atasnya.
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = textSize / 6f
+                paint.color = Color.BLACK
+                canvas.drawText(words[i], x, y, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = if (i == highlightWord) Color.YELLOW else Color.WHITE
+                canvas.drawText(words[i], x, y, paint)
+                x += paint.measureText(words[i]) + space
+            }
+            y += lineHeight
+        }
+        return bmp
+    }
+
     /** Efek warna preset; dipakai sama di preview ExoPlayer dan ekspor. */
     fun filterEffects(preset: FilterPreset): List<Effect> {
         if (preset == FilterPreset.NORMAL) return emptyList()
@@ -230,8 +295,11 @@ object Exporter {
                 val clipEnd = clipStart + clip.effectiveMs
                 val windows = subtitles.mapNotNull { sub ->
                     Timeline.subtitleLocal(sub, clipStart, clipEnd)?.let { (s, e) ->
-                        Triple(s, e, subtitleBitmaps.getOrPut(sub.text) {
-                            textBitmap(TextSpec(sub.text, 26f, Color.WHITE, 2))
+                        // Kunci cache wajib ikut kata aktif: frasa karaoke
+                        // yang sama tampil beda tiap kata yang kuning.
+                        Triple(s, e, subtitleBitmaps.getOrPut(
+                            "${sub.text}#${sub.highlightWord}") {
+                            subtitleBitmap(sub.text, sub.highlightWord)
                         })
                     }
                 }
