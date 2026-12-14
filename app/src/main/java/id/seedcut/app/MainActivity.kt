@@ -343,8 +343,8 @@ fun EditorScreen() {
             // Probe/salin file di IO: video besar/cloud tidak memblokir UI,
             // dan file yang gagal TIDAK lagi hilang diam-diam (laporan
             // Seed 14 Des: "kadang ga kebaca pas masukin vidio").
-            val results = withContext(Dispatchers.IO) {
-                uris.map { MediaImporter.importOne(ctx, it) }
+            val results: List<ImportResult> = withContext(Dispatchers.IO) {
+                uris.map { uri: Uri -> MediaImporter.importOne(ctx, uri) }
             }
             val added = results.filterIsInstance<ImportResult.Ok>().map { it.clip }
             val failed = results.filterIsInstance<ImportResult.Failed>()
