@@ -20,3 +20,8 @@ Build: GitHub Actions `.github/workflows/build-native.yml` (unit test + APK debu
   probe durasi retriever+extractor, salin ke penyimpanan aplikasi bila URI
   gagal di-probe, pesan gagal Bahasa Indonesia menyebut format, impor di
   background dengan status yang terlihat walau timeline kosong.
+- 2.6-native: perbaikan laporan Seed 14 Des malam — ekspor tidak lagi
+  membuat aplikasi keluar (progres Transformer dicek dari thread yang
+  salah di 2.5; sekarang semua di main thread, kegagalan jadi pesan,
+  gagal resolusi tinggi dicoba ulang 720P) dan proyek tersimpan
+  otomatis, dibuka lagi setelah aplikasi ditutup.

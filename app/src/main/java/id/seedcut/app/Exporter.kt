@@ -10,10 +10,13 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
@@ -136,102 +139,171 @@ object Exporter {
         return effects
     }
 
+    /**
+     * Ekspor tidak boleh membuat aplikasi keluar. Akar crash 2.5:
+     * getProgress() dipanggil dari Thread latar padahal Transformer
+     * hanya boleh diakses dari satu thread aplikasi (main) — exception
+     * tidak tertangkap membunuh proses. Sekarang: semua akses
+     * Transformer di main thread, salin hasil di latar, semua
+     * kegagalan dilaporkan lewat [onDone] sebagai pesan sederhana.
+     * Gagal di resolusi tinggi dicoba ulang sekali di 720P.
+     */
     fun export(
         context: Context, clips: List<Clip>, musicUri: String?, musicVolume: Float,
         text: TextSpec?, subtitles: List<Subtitle>,
         height: Int, canvasRatio: Float = 0f,
-        onProgress: (Int) -> Unit, onDone: (String?) -> Unit
+        onProgress: (Int) -> Unit, onDone: (String?, String?) -> Unit
     ) {
-        val offsets = Timeline.startOffsetsMs(clips)
-        val items = clips.mapIndexed { index, clip ->
-            val mediaItem = MediaItem.Builder().setUri(Uri.parse(clip.uri))
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(clip.trimStartMs)
-                        .setEndPositionMs(clip.trimEndMs).build()
-                ).build()
-
-            val audioProcessors = mutableListOf<AudioProcessor>()
-            val videoEffects = mutableListOf<Effect>()
-
-            // Kecepatan: pasangan audio+video sinkron untuk klip video.
-            if (!clip.isImage && clip.speed != 1f) {
-                val speed = clip.speed
-                val provider = object : SpeedProvider {
-                    override fun getSpeed(timeUs: Long): Float = speed
-                    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
-                }
-                val pair = Effects.createExperimentalSpeedChangingEffect(provider)
-                audioProcessors += pair.first
-                videoEffects += pair.second
-            }
-            if (!clip.isImage && clip.volume != 1f) {
-                audioProcessors += GainAudioProcessor(Timeline.clampVolume(clip.volume))
-            }
-
-            videoEffects += filterEffects(clip.filter)
-            videoEffects += if (canvasRatio > 0f)
-                Presentation.createForWidthAndHeight(
-                    (height * canvasRatio).toInt().coerceAtLeast(2), height,
-                    Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-            else Presentation.createForHeight(height)
-
-            val overlays = mutableListOf<BitmapOverlay>()
-            if (text != null && text.text.isNotBlank()) {
-                overlays += BitmapOverlay.createStaticBitmapOverlay(textBitmap(text))
-            }
-            val clipStart = offsets[index]
-            val clipEnd = clipStart + clip.effectiveMs
-            val windows = subtitles.mapNotNull { sub ->
-                Timeline.subtitleLocal(sub, clipStart, clipEnd)?.let { (s, e) ->
-                    Triple(s, e, textBitmap(TextSpec(sub.text, 26f, Color.WHITE, 2)))
-                }
-            }
-            if (windows.isNotEmpty()) overlays += SubtitleOverlay(windows)
-            if (overlays.isNotEmpty()) videoEffects += OverlayEffect(
-                    ImmutableList.builder<androidx.media3.effect.TextureOverlay>().addAll(overlays).build())
-            // Fade paling akhir: seluruh frame (termasuk teks) meredup ke hitam.
-            if (clip.fadeIn || clip.fadeOut) {
-                videoEffects += OverlayEffect(
-                    ImmutableList.of(FadeOverlay(clip.effectiveMs, clip.fadeIn, clip.fadeOut))
-                )
-            }
-
-            EditedMediaItem.Builder(mediaItem)
-                .setEffects(Effects(audioProcessors, videoEffects))
-                .apply { if (clip.isImage) setDurationUs(clip.effectiveMs * 1000) }
-                .build()
+        val safeClips = ExportPlan.sanitize(clips)
+        if (safeClips.isEmpty()) {
+            onDone(null, "Tidak ada klip yang bisa diekspor. Tambah video dulu.")
+            return
         }
-        val sequences = mutableListOf(EditedMediaItemSequence(items))
-        if (!musicUri.isNullOrBlank()) {
-            val musicEffects = if (musicVolume != 1f) {
-                Effects(listOf(GainAudioProcessor(Timeline.clampVolume(musicVolume))), emptyList())
-            } else Effects.EMPTY
-            val music = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(musicUri)))
-                .setEffects(musicEffects).build()
-            sequences += EditedMediaItemSequence(listOf(music), true)
-        }
-        val composition = Composition.Builder(sequences).build()
-        val outFile = File(context.cacheDir, "seedcut-export.mp4")
-        val transformer = Transformer.Builder(context)
-            .addListener(object : Transformer.Listener {
-                override fun onCompleted(comp: Composition, result: ExportResult) {
-                    onDone(saveToDownloads(context, outFile))
-                }
-                override fun onError(comp: Composition, result: ExportResult, e: ExportException) {
-                    onDone(null)
-                }
-            }).build()
-        transformer.start(composition, outFile.absolutePath)
-        val holder = ProgressHolder()
-        Thread {
-            while (true) {
-                val state = transformer.getProgress(holder)
-                if (state == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress)
-                if (state == Transformer.PROGRESS_STATE_NOT_STARTED) break
-                Thread.sleep(400)
+        exportAttempt(context, safeClips, musicUri, musicVolume, text, subtitles,
+            ExportPlan.safeHeight(height), canvasRatio, retry720 = true,
+            onProgress, onDone)
+    }
+
+    private fun exportAttempt(
+        context: Context, clips: List<Clip>, musicUri: String?, musicVolume: Float,
+        text: TextSpec?, subtitles: List<Subtitle>,
+        height: Int, canvasRatio: Float, retry720: Boolean,
+        onProgress: (Int) -> Unit, onDone: (String?, String?) -> Unit
+    ) {
+        val main = Handler(Looper.getMainLooper())
+        var finished = false
+        fun fail(message: String) {
+            if (finished) return
+            if (retry720 && height > 720) {
+                finished = true // hentikan polling percobaan ini
+                // Encoder HP sering menolak 1080P/4K untuk sumber tertentu;
+                // turun ke 720P sekali sebelum menyerah.
+                onProgress(0)
+                exportAttempt(context, clips, musicUri, musicVolume, text,
+                    subtitles, 720, canvasRatio, retry720 = false,
+                    onProgress, onDone)
+            } else {
+                finished = true
+                onDone(null, message)
             }
-        }.start()
+        }
+        try {
+            val offsets = Timeline.startOffsetsMs(clips)
+            val subtitleBitmaps = mutableMapOf<String, Bitmap>()
+            val items = clips.mapIndexed { index, clip ->
+                val mediaItem = MediaItem.Builder().setUri(Uri.parse(clip.uri))
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clip.trimStartMs)
+                            .setEndPositionMs(clip.trimEndMs).build()
+                    ).build()
+
+                val audioProcessors = mutableListOf<AudioProcessor>()
+                val videoEffects = mutableListOf<Effect>()
+
+                if (!clip.isImage && clip.speed != 1f) {
+                    val speed = clip.speed
+                    val provider = object : SpeedProvider {
+                        override fun getSpeed(timeUs: Long): Float = speed
+                        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                    }
+                    val pair = Effects.createExperimentalSpeedChangingEffect(provider)
+                    audioProcessors += pair.first
+                    videoEffects += pair.second
+                }
+                if (!clip.isImage && clip.volume != 1f) {
+                    audioProcessors += GainAudioProcessor(Timeline.clampVolume(clip.volume))
+                }
+
+                videoEffects += filterEffects(clip.filter)
+                videoEffects += if (canvasRatio > 0f)
+                    Presentation.createForWidthAndHeight(
+                        ExportPlan.canvasWidth(height, canvasRatio), height,
+                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                else Presentation.createForHeight(height)
+
+                val overlays = mutableListOf<BitmapOverlay>()
+                if (text != null && text.text.isNotBlank()) {
+                    overlays += BitmapOverlay.createStaticBitmapOverlay(textBitmap(text))
+                }
+                val clipStart = offsets[index]
+                val clipEnd = clipStart + clip.effectiveMs
+                val windows = subtitles.mapNotNull { sub ->
+                    Timeline.subtitleLocal(sub, clipStart, clipEnd)?.let { (s, e) ->
+                        Triple(s, e, subtitleBitmaps.getOrPut(sub.text) {
+                            textBitmap(TextSpec(sub.text, 26f, Color.WHITE, 2))
+                        })
+                    }
+                }
+                if (windows.isNotEmpty()) overlays += SubtitleOverlay(windows)
+                if (overlays.isNotEmpty()) videoEffects += OverlayEffect(
+                        ImmutableList.builder<androidx.media3.effect.TextureOverlay>().addAll(overlays).build())
+                if (clip.fadeIn || clip.fadeOut) {
+                    videoEffects += OverlayEffect(
+                        ImmutableList.of(FadeOverlay(clip.effectiveMs, clip.fadeIn, clip.fadeOut))
+                    )
+                }
+
+                EditedMediaItem.Builder(mediaItem)
+                    .setEffects(Effects(audioProcessors, videoEffects))
+                    .apply { if (clip.isImage) setDurationUs(clip.effectiveMs * 1000) }
+                    .build()
+            }
+            val sequences = mutableListOf(EditedMediaItemSequence(items))
+            if (!musicUri.isNullOrBlank()) {
+                val musicEffects = if (musicVolume != 1f) {
+                    Effects(listOf(GainAudioProcessor(Timeline.clampVolume(musicVolume))), emptyList())
+                } else Effects.EMPTY
+                val music = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(musicUri)))
+                    .setEffects(musicEffects).build()
+                sequences += EditedMediaItemSequence(listOf(music), true)
+            }
+            val composition = Composition.Builder(sequences).build()
+            val outFile = File(context.cacheDir,
+                "seedcut-export-${System.currentTimeMillis()}.mp4")
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(comp: Composition, result: ExportResult) {
+                        if (finished) return
+                        finished = true
+                        // Salin file besar di latar, kabari UI di main.
+                        Thread {
+                            val name = saveToDownloads(context, outFile)
+                            outFile.delete()
+                            main.post {
+                                if (name != null) onDone(name, null)
+                                else onDone(null,
+                                    "Video jadi, tapi gagal disimpan ke Download. " +
+                                    "Cek ruang kosong HP lalu ekspor lagi.")
+                            }
+                        }.start()
+                    }
+                    override fun onError(comp: Composition, result: ExportResult, e: ExportException) {
+                        outFile.delete()
+                        fail("Ekspor gagal di ${height}P. Coba 720P, " +
+                            "atau hapus musik/filter lalu ekspor lagi.")
+                    }
+                }).build()
+            transformer.start(composition, outFile.absolutePath)
+            val holder = ProgressHolder()
+            val poll = object : Runnable {
+                override fun run() {
+                    if (finished) return
+                    try {
+                        val state = transformer.getProgress(holder)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress(holder.progress.coerceIn(0, 100))
+                        }
+                    } catch (e: Exception) { /* progres gagal dibaca bukan alasan crash */ }
+                    if (!finished) main.postDelayed(this, 400)
+                }
+            }
+            main.postDelayed(poll, 400)
+        } catch (e: Exception) {
+            fail("Ekspor gagal dimulai. Coba 720P atau klip lain.")
+        }
     }
 
     private fun saveToDownloads(context: Context, file: File): String? {

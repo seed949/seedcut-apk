@@ -309,3 +309,34 @@ data class AppliedPreviewSettings(
     fun afterApplying(clip: Clip): AppliedPreviewSettings = AppliedPreviewSettings(
         clip.filter, clip.speed, clip.volume.coerceIn(0f, 1f))
 }
+
+/**
+ * Pengaman sebelum ekspor (murni, teruji unit). Klip tidak valid
+ * disaring/dibetulkan di sini supaya Transformer tidak pernah menerima
+ * trim terbalik, durasi nol, atau dimensi ganjil yang ditolak encoder
+ * HP — kegagalan harus jadi pesan, bukan aplikasi keluar.
+ */
+object ExportPlan {
+    val HEIGHTS = listOf(720, 1080, 2160)
+
+    fun safeHeight(height: Int): Int = if (height in HEIGHTS) height else 1080
+
+    /** Lebar kanvas selalu genap dan minimal 2 (syarat encoder). */
+    fun canvasWidth(height: Int, ratio: Float): Int {
+        val raw = if (ratio > 0f) (height * ratio).toInt() else height
+        return (raw.coerceAtLeast(2) / 2) * 2
+    }
+
+    fun sanitize(clips: List<Clip>): List<Clip> = clips.mapNotNull { clip ->
+        if (clip.uri.isBlank() || clip.sourceDurationMs <= 0) return@mapNotNull null
+        val start = clip.trimStartMs.coerceIn(0, clip.sourceDurationMs - 1)
+        var end = clip.trimEndMs.coerceIn(0, clip.sourceDurationMs)
+        if (end <= start) end = clip.sourceDurationMs
+        clip.copy(
+            trimStartMs = start,
+            trimEndMs = end,
+            speed = Timeline.clampSpeed(clip.speed),
+            volume = Timeline.clampVolume(clip.volume)
+        )
+    }
+}

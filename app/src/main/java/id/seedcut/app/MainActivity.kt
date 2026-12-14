@@ -153,22 +153,26 @@ private fun loadThumbnails(ctx: android.content.Context, clip: Clip): List<Bitma
 fun EditorScreen() {
     val ctx = LocalContext.current
     val density = LocalDensity.current.density
-    var clips by remember { mutableStateOf<List<Clip>>(emptyList()) }
-    var subtitles by remember { mutableStateOf<List<Subtitle>>(emptyList()) }
+    // Proyek terakhir dibuka lagi (laporan Seed: keluar-masuk proyek
+    // hilang). Dibaca sekali saat layar dibuat, sebelum autosave jalan.
+    val saved = remember { ProjectStore.load(ctx) }
+    var clips by remember { mutableStateOf(saved.clips) }
+    var subtitles by remember { mutableStateOf(saved.subtitles) }
     var selected by remember { mutableIntStateOf(-1) }
-    var musicUri by remember { mutableStateOf<String?>(null) }
-    var musicName by remember { mutableStateOf("") }
-    var musicVolume by remember { mutableFloatStateOf(0.5f) }
-    var text by remember { mutableStateOf("") }
-    var textSize by remember { mutableFloatStateOf(28f) }
-    var textPos by remember { mutableIntStateOf(2) }
-    var textColorIdx by remember { mutableIntStateOf(0) }
+    var musicUri by remember { mutableStateOf(saved.musicUri) }
+    var musicName by remember { mutableStateOf(saved.musicName) }
+    var musicVolume by remember { mutableFloatStateOf(saved.musicVolume) }
+    var text by remember { mutableStateOf(saved.text) }
+    var textSize by remember { mutableFloatStateOf(saved.textSize) }
+    var textPos by remember { mutableIntStateOf(saved.textPos) }
+    var textColorIdx by remember { mutableIntStateOf(saved.textColorIdx) }
     val textColors = listOf(AColor.WHITE, AColor.YELLOW, AColor.CYAN, AColor.MAGENTA)
     var subtitleText by remember { mutableStateOf("") }
     var exporting by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
-    var status by remember { mutableStateOf("") }
-    var playheadMs by remember { mutableLongStateOf(0) }
+    var status by remember { mutableStateOf(
+        if (saved.clips.isNotEmpty()) "Proyek terakhir dibuka lagi." else "") }
+    var playheadMs by remember { mutableLongStateOf(saved.playheadMs) }
     var playingIndex by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
     var tool by remember { mutableStateOf(Tool.EDIT) }
@@ -176,16 +180,30 @@ fun EditorScreen() {
     var showClear by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var panelOpen by remember { mutableStateOf(false) }
-    var exportHeight by remember { mutableIntStateOf(1080) }
+    var exportHeight by remember { mutableIntStateOf(saved.exportHeight) }
     var zoom by remember { mutableFloatStateOf(TimelineLayout.DP_PER_SECOND) }
     var clipTool by remember { mutableStateOf("") } // speed/volume/filter/fade/trim
-    var canvasRatio by remember { mutableFloatStateOf(0f) } // 0=original, lain=w/h
+    var canvasRatio by remember { mutableFloatStateOf(saved.canvasRatio) } // 0=original, lain=w/h
     val tlScroll = rememberScrollState()
     var timelineViewportPx by remember { mutableIntStateOf(0) }
     var scrubbing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val history = remember { History(EditorState(emptyList(), emptyList())) }
+    // Simpan otomatis: tiap perubahan (debounce) + saat layar ditutup.
+    // Inilah yang membuat proyek tetap ada setelah aplikasi keluar.
+    val currentProject = ProjectData(clips, subtitles, musicUri, musicName,
+        musicVolume, text, textSize, textPos, textColorIdx,
+        exportHeight, canvasRatio, playheadMs)
+    val latestProject = rememberUpdatedState(currentProject)
+    LaunchedEffect(currentProject) {
+        delay(600)
+        withContext(Dispatchers.IO) { ProjectStore.save(ctx, latestProject.value) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { ProjectStore.save(ctx, latestProject.value) }
+    }
+
+    val history = remember { History(EditorState(saved.clips, saved.subtitles)) }
     var historyTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(clips, subtitles) {
         delay(700)
@@ -389,14 +407,19 @@ fun EditorScreen() {
     fun startExport() {
         if (clips.isEmpty() || exporting) return
         exporting = true; progress = 0; status = ""
+        // Pratinjau berhenti dulu: decoder tidak berebut dengan encoder
+        // ekspor di HP kelas menengah. Proyek disimpan sebelum ekspor,
+        // jadi apa pun yang terjadi proyek tidak hilang.
+        player.pause(); isPlaying = false
+        scope.launch(Dispatchers.IO) { ProjectStore.save(ctx, latestProject.value) }
         Exporter.export(ctx, clips, musicUri, musicVolume,
             TextSpec(text, textSize, textColors[textColorIdx], textPos),
             subtitles, exportHeight, canvasRatio,
             onProgress = { p -> progress = p },
-            onDone = { name ->
+            onDone = { name, error ->
                 exporting = false
                 status = if (name != null) "Selesai: Download/$name"
-                else "Ekspor gagal — coba resolusi lebih rendah atau klip lain."
+                else error ?: "Ekspor gagal — coba 720P atau klip lain."
             })
     }
 
@@ -1045,6 +1068,10 @@ fun EditorScreen() {
                 Button(onClick = {
                     clips = emptyList(); subtitles = emptyList(); selected = -1
                     musicUri = null; musicName = ""; text = ""; playheadMs = 0
+                    // Kosongkan juga simpanan otomatisnya saat itu juga,
+                    // jangan sampai proyek lama muncul lagi.
+                    ProjectStore.save(ctx, ProjectData(
+                        exportHeight = exportHeight, canvasRatio = canvasRatio))
                     player.stop(); player.clearMediaItems(); showClear = false
                     status = "Proyek dikosongkan."
                 }, colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)) {
