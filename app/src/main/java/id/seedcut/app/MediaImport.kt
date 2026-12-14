@@ -44,7 +44,7 @@ object MediaImportLogic {
     /**
      * Jenis MIME untuk pemilih file. application/octet-stream wajib ikut:
      * banyak penyedia file melabeli .mkv/.ts begitu, dan dengan filter
-     * video/* saja file itu tidak muncul/tidak bisa dipilih sama sekali.
+     * video saja file itu tidak muncul/tidak bisa dipilih sama sekali.
      * Validasi sesungguhnya tetap di [kind], jadi file bukan media yang
      * ikut terpilih ditolak dengan pesan jelas.
      */

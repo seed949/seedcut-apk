@@ -19,7 +19,7 @@ class MediaImportTest {
 
     @Test fun mkvOctetStreamDikenaliDariEkstensi() {
         // Penyedia file sering melabeli .mkv sebagai application/octet-stream,
-        // sehingga tidak muncul/terbaca dengan filter video/* saja.
+        // sehingga tidak muncul/terbaca dengan filter video saja.
         assertEquals(MediaKind.VIDEO,
             MediaImportLogic.kind("application/octet-stream", "film.mkv"))
     }
