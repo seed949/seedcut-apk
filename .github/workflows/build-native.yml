@@ -27,7 +27,7 @@ jobs:
       - name: Show errors
         if: failure()
         run: |
-          MSG=$(grep -E "^e: |error:|FAILED|What went wrong|Could not|Unresolved" -A2 build.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          MSG=$(grep -E "^e: .*MediaImport|^e: .*MediaImportTest|FAILED" build.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
           echo "::error::$MSG"
       - name: Rename
         run: cp app/build/outputs/apk/release/app-release.apk SeedCut-Native.apk && ls -lh SeedCut-Native.apk
