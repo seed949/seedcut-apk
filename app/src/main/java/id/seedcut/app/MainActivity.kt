@@ -102,12 +102,6 @@ private fun queryName(ctx: android.content.Context, uri: Uri): String {
     return uri.lastPathSegment ?: "klip"
 }
 
-private fun durationMs(ctx: android.content.Context, uri: Uri): Long = try {
-    val r = MediaMetadataRetriever(); r.setDataSource(ctx, uri)
-    val d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0
-    r.release(); d
-} catch (e: Exception) { 0 }
-
 /** Filmstrip klip: beberapa frame asli tersebar di rentang trim (CapCut),
  *  bukan satu kotak hitam. Kosong bila semua cara gagal. */
 private fun loadThumbnails(ctx: android.content.Context, clip: Clip): List<Bitmap> {
@@ -340,16 +334,32 @@ fun EditorScreen() {
         }
     }
 
+    var importingMedia by remember { mutableStateOf(false) }
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val added = uris.mapNotNull { uri ->
-            try { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
-            val type = ctx.contentResolver.getType(uri) ?: ""
-            val isImage = type.startsWith("image")
-            val dur = if (isImage) 3_000L else durationMs(ctx, uri)
-            if (dur <= 0) null else Clip(uri.toString(), queryName(ctx, uri), isImage, dur)
+        if (uris.isEmpty() || importingMedia) return@rememberLauncherForActivityResult
+        importingMedia = true
+        status = "Membaca ${uris.size} file…"
+        scope.launch {
+            // Probe/salin file di IO: video besar/cloud tidak memblokir UI,
+            // dan file yang gagal TIDAK lagi hilang diam-diam (laporan
+            // Seed 14 Des: "kadang ga kebaca pas masukin vidio").
+            val results = withContext(Dispatchers.IO) {
+                uris.map { MediaImporter.importOne(ctx, it) }
+            }
+            val added = results.filterIsInstance<ImportResult.Ok>().map { it.clip }
+            val failed = results.filterIsInstance<ImportResult.Failed>()
+            if (added.isNotEmpty()) {
+                clips = clips + added
+                selected = -1; clipTool = "" // toolbar utama, seperti CapCut habis impor
+            }
+            status = when {
+                failed.isEmpty() -> "${added.size} file ditambahkan ke timeline."
+                added.isEmpty() -> failed.joinToString("\n") { it.message }
+                else -> "${added.size} file ditambahkan. " +
+                    failed.joinToString(" ") { it.message }
+            }
+            importingMedia = false
         }
-        clips = clips + added
-        selected = -1; clipTool = "" // toolbar utama, seperti CapCut habis impor
     }
     val pickMusic = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -451,11 +461,23 @@ fun EditorScreen() {
             if (clips.isEmpty()) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(76.dp).clip(CircleShape).background(Panel2)
-                        .clickable { pickMedia.launch(arrayOf("video/*", "image/*")) },
+                        .clickable { pickMedia.launch(MediaImportLogic.PICKER_TYPES) },
                         Alignment.Center) { Text("+", color = AccentText, fontSize = 40.sp) }
                     Spacer(Modifier.height(12.dp))
                     Text("Mulai proyek baru", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text("Ketuk + untuk tambah video atau foto", color = TextDim, fontSize = 14.sp)
+                    // Status WAJIB tampil juga saat timeline kosong: dulu pesan
+                    // impor gagal hanya ada di cabang klip tidak kosong, jadi
+                    // video pertama yang gagal terbaca hilang tanpa kabar.
+                    if (status.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Text(status, color = AccentText, fontSize = 13.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 28.dp)
+                                .background(Panel2, RoundedCornerShape(8.dp))
+                                .clickable { status = "" }
+                                .padding(horizontal = 12.dp, vertical = 8.dp))
+                    }
                 }
             } else {
                 val canvasMod = if (canvasRatio > 0f)
@@ -662,7 +684,7 @@ fun EditorScreen() {
                                     // Tombol tambah klip di ujung trek
                                     Box(Modifier.width(44.dp).height(56.dp).clip(RoundedCornerShape(6.dp))
                                         .background(Panel2)
-                                        .clickable { pickMedia.launch(arrayOf("video/*", "image/*")) },
+                                        .clickable { pickMedia.launch(MediaImportLogic.PICKER_TYPES) },
                                         Alignment.Center) { Text("+", color = AccentText, fontSize = 28.sp) }
                                 }
                                 // Trek musik: strip waveform teal (studi CapCut)
@@ -861,7 +883,7 @@ fun EditorScreen() {
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ActionBtn("✂ Bagi di playhead") { splitAtPlayhead() }
-                            ActionBtn("+ Video/Foto") { pickMedia.launch(arrayOf("video/*", "image/*")) }
+                            ActionBtn("+ Video/Foto") { pickMedia.launch(MediaImportLogic.PICKER_TYPES) }
                         }
                     }
                     Tool.AUDIO -> {
@@ -951,7 +973,7 @@ fun EditorScreen() {
                     Tool.TAMBAH -> {
                         PanelTitle("Tambah")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ActionBtn("+ Video/Foto") { pickMedia.launch(arrayOf("video/*", "image/*")) }
+                            ActionBtn("+ Video/Foto") { pickMedia.launch(MediaImportLogic.PICKER_TYPES) }
                             ActionBtn("♪ Musik") { pickMusic.launch(arrayOf("audio/*")) }
                         }
                         Hint("Klip baru ditambah di ujung timeline, atau ketuk + di ujung trek.")

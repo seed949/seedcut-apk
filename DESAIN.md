@@ -85,3 +85,17 @@ terlihat; jumlah persis tinggi layar. Status/progress jadi overlay pratinjau
 supaya tidak mengubah geometri. Filmstrip sekarang 6 frame asli tersebar di
 rentang trim (bukan frame 0 yang sering hitam), label kecil di atasnya.
 Belum terbukti di HP Seed sampai screenshot berikutnya.
+
+## 2.4-native (12 Des 2026) — sambungan klip macet + kaku
+Laporan Seed: pratinjau 2.3 tampil, tapi antar klip macet sebentar dan masih kaku.
+Akar masalah dari kode: playlist ExoPlayer sudah satu (ClippingConfiguration),
+tetapi di setiap batas klip `setVideoEffects()` + `setPlaybackSpeed()` dipasang
+ulang (walau sama-sama Normal/1x) lewat polling 150ms — rebuild rantai efek =
+macet; polling 150ms juga membuat timeline melompat kaku. Edit filter/kecepatan
+ikut memicu setMediaItems+prepare ulang. Scrub menghajar seek eksak tiap piksel.
+Perbaikan: setelan hanya dipasang bila berubah (AppliedPreviewSettings) via
+Player.Listener onMediaItemTransition; playlist hanya dibangun ulang bila
+struktur klip berubah (Timeline.playlistKey); buffer LoadControl diperbesar
+(30/60 dtk) supaya klip berikut ter-preload; playhead per frame ~30x/detik;
+scrub seek keyframe terdekat + throttle, eksak saat lepas; animasi panel/
+toolbar 180-220ms; play/pause optimistis. Vonis kelancaran di HP Seed.

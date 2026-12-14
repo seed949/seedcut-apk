@@ -15,3 +15,8 @@ Build: GitHub Actions `.github/workflows/build-native.yml` (unit test + APK debu
 - 2.2-native: redesain UI ala editor HP — pratinjau besar, timeline visual
   berthumbnail + handle trim + trek musik/subtitle, toolbar bawah
   (Edit/Audio/Teks/Filter/Transisi/Tambah), dialog ekspor. Mesin sama.
+- 2.5-native: perbaikan impor video (laporan Seed: kadang tidak terbaca) —
+  klasifikasi format dari MIME+ekstensi (MKV octet-stream ikut terpilih),
+  probe durasi retriever+extractor, salin ke penyimpanan aplikasi bila URI
+  gagal di-probe, pesan gagal Bahasa Indonesia menyebut format, impor di
+  background dengan status yang terlihat walau timeline kosong.
